@@ -35,7 +35,6 @@ def create_access_token(data: dict, expires_delta: Optional[datetime.timedelta] 
 
 def decode_access_token(token: str) -> Dict[str, Any]:
     try:
-        # First attempt with HS256 using SUPABASE_JWT_SECRET
         payload = jwt.decode(
             token,
             settings.SUPABASE_JWT_SECRET,
@@ -44,13 +43,6 @@ def decode_access_token(token: str) -> Dict[str, Any]:
         )
         return payload
     except JWTError:
-        # Try without secret verification in case of mock/external token, but require valid structure
-        try:
-            unverified = jwt.get_unverified_claims(token)
-            if "sub" in unverified:
-                return unverified
-        except Exception:
-            pass
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Could not validate credentials",

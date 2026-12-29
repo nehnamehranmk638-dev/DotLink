@@ -5,7 +5,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 
 from app.config import settings
-from app.db import init_db
+from app.db import init_db, using_postgres
 from app.routers.auth import router as auth_router
 from app.routers.children import router as children_router
 from app.routers.curriculum import router as curriculum_router
@@ -15,7 +15,6 @@ from app.routers.dashboard import router as dashboard_router
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Initialize SQLite database and ensure tables exist
     await init_db()
     yield
 
@@ -63,6 +62,7 @@ async def health_check():
     return {
         "status": "healthy",
         "service": "DotLink API",
+        "database": "postgresql" if using_postgres() else "sqlite",
         "version": "0.5.0",
         "environment": settings.ENVIRONMENT
     }

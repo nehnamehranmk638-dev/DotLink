@@ -147,6 +147,95 @@ def is_heading_line(line: str) -> bool:
         return True
     return False
 
+_SECTION_NUMBER = re.compile(
+    r"^(?:(?:topic|section)\s+\d+(?:\.\d+)?|(?P<chapter>\d+)\.\d+)"
+    r"(?:\s*[.:\-–—]\s*|\s+)(?P<title>\S.*)$", re.I
+)
+_SUPPORT_HEADING = re.compile(
+    r"^(?:worked examples?|examples?|key points?|try it|practice|exercises?|questions?|"
+    r"answers?|solutions?|summary|review|steps?|back to contents|chapter|unit|lesson)\b", re.I
+)
+
+
+def _section_title(line, chapter_number):
+    """Recognise numbered lessons without treating decimals in problems as titles."""
+    if len(line) > 100 or line.endswith((".", "!")):
+        return None
+    match = _SECTION_NUMBER.fullmatch(line)
+    if not match:
+        return None
+    name = match["title"].strip(" :")
+    if len(name) < 2 or not any(c.isalpha() for c in name):
+        return None
+    if match["chapter"] and (
+        int(match["chapter"]) != chapter_number or name[0].islower() or re.search(r"[=+<>]", name)
+    ):
+        return None
+    return name
+
+
+def _section_blocks(blocks, chapter_title):
+    """Prefer the book's outline. Only infer unnumbered sections with supporting text."""
+    numbered = [i for i, block in enumerate(blocks) if block["kind"] == "section"]
+    if len(numbered) >= 2:
+        starts = numbered
+    else:
+        starts = []
+        for i, block in enumerate(blocks):
+            name = block["heading"]
+            if block["kind"] == "activity":
+                starts.append(i)
+            elif (block["kind"] == "heading" and name.casefold() != chapter_title.casefold()
+                  and not _SUPPORT_HEADING.match(name) and block["words"] >= 25):
+                starts.append(i)
+
+    # Repeated headers on continuation pages and empty headings are not new lessons.
+    sections = []
+    first_start = None
+    for i, start in enumerate(starts):
+        end = starts[i + 1] if i + 1 < len(starts) else len(blocks)
+        block = blocks[start]
+        paragraphs = [p for b in blocks[start:end] for p in b["paragraphs"]]
+        words = sum(p["words"] for p in paragraphs)
+        empty = words <= count_words(paragraphs[0]["text"].splitlines()[0])
+        if empty and not sections:
+            continue
+        if first_start is None:
+            first_start = start
+        if sections and (empty or sections[-1]["heading"].casefold() == block["heading"].casefold()):
+            sections[-1]["paragraphs"].extend(paragraphs)
+            sections[-1]["words"] += words
+        else:
+            sections.append({**block, "paragraphs": paragraphs, "words": words})
+    if len(sections) < 2:
+        return []
+    # Keep chapter introductions with the first lesson, even on a separate page.
+    intro = [p for b in blocks[:first_start] for p in b["paragraphs"]]
+    sections[0]["paragraphs"] = intro + sections[0]["paragraphs"]
+    sections[0]["words"] += sum(p["words"] for p in intro)
+    return sections
+
+
+def _prose_fragments(text):
+    """Create safe break points in a dense page that has no paragraph breaks."""
+    if count_words(text) <= settings.TOPIC_MAX_WORDS:
+        return [text]
+    pieces = []
+    start = 0
+    previous = 0
+    words = 0
+    for boundary in re.finditer(r"(?<=[.!?।])\s+", text):
+        words += count_words(text[previous:boundary.start()])
+        previous = boundary.end()
+        if words >= settings.TOPIC_MIN_WORDS // 4:
+            pieces.append(text[start:boundary.start()])
+            start = boundary.end()
+            words = 0
+    if start < len(text):
+        pieces.append(text[start:])
+    return pieces
+
+
 def _partition_blocks(blocks):
     """Choose book-order boundaries globally, without a too-small tail."""
     n = len(blocks)
@@ -161,9 +250,20 @@ def _partition_blocks(blocks):
                 score = (words - settings.TOPIC_TARGET_WORDS) ** 2 + best[end][0]
                 if start not in best or score < best[start][0]:
                     best[start] = (score, [blocks[start:end]] + best[end][1])
-    if 0 not in best:
-        raise ValueError("Heading/example boundaries cannot meet topic size limits; flag_for_parent: review source structure")
-    return best[0][1]
+    if 0 in best:
+        return best[0][1]
+
+    # Sparse pages and indivisible examples can make the minimum impossible.
+    # Keep the source intact, allowing a short part instead of rejecting the upload.
+    groups = []
+    words = 0
+    for block in blocks:
+        if not groups or words + block["words"] > settings.TOPIC_MAX_WORDS:
+            groups.append([])
+            words = 0
+        groups[-1].append(block)
+        words += block["words"]
+    return groups
 
 
 def split_sections(pages, chapter_title="", chapter_number=1):
@@ -178,6 +278,7 @@ def split_sections(pages, chapter_title="", chapter_number=1):
     current_heading = title
     current_paragraphs = []
     current_rule = "chapter_start"
+    kind = "intro"
     example = False
 
     def flush_block():
@@ -186,6 +287,7 @@ def split_sections(pages, chapter_title="", chapter_number=1):
             words = sum(count_words(p["text"]) for p in current_paragraphs)
             raw_blocks.append({
                 "heading": current_heading,
+                "kind": kind,
                 "paragraphs": current_paragraphs,
                 "words": words,
                 "rule": current_rule
@@ -204,18 +306,29 @@ def split_sections(pages, chapter_title="", chapter_number=1):
                     current_paragraphs[-1]["text"] += "\n\n" + text
                     current_paragraphs[-1]["words"] = count_words(current_paragraphs[-1]["text"])
                 else:
-                    current_paragraphs.append({
-                        **fragment,
-                        "fragments": [fragment],
-                        "example": example,
-                        "words": count_words(text)
-                    })
+                    for part in _prose_fragments(text):
+                        piece = {"page_number": page["page_number"], "text": part}
+                        current_paragraphs.append({
+                            **piece,
+                            "fragments": [piece],
+                            "example": False,
+                            "words": count_words(part)
+                        })
                 lines = []
 
         for raw in page["text"].splitlines():
             line = raw.strip()
+            section_title = _section_title(line, chapter_number)
             if not line:
                 flush_paragraph()
+            elif section_title:
+                flush_paragraph()
+                flush_block()
+                current_heading = section_title
+                current_rule = f"Section heading: '{line}'"
+                kind = "section"
+                example = False
+                lines.append(line)
             elif is_example_or_worked_problem(line):
                 flush_paragraph()
                 example = False
@@ -233,6 +346,7 @@ def split_sections(pages, chapter_title="", chapter_number=1):
                 flush_block()
                 current_heading = clean_child_friendly_title(line)
                 current_rule = f"pedagogical_marker: '{line}'"
+                kind = "activity"
                 example = False
                 lines.append(line)
             elif is_heading_line(line):
@@ -240,6 +354,7 @@ def split_sections(pages, chapter_title="", chapter_number=1):
                 flush_block()
                 current_heading = clean_child_friendly_title(line)
                 current_rule = f"heading: '{line}'"
+                kind = "heading"
                 example = False
                 lines.append(line)
             else:
@@ -247,68 +362,29 @@ def split_sections(pages, chapter_title="", chapter_number=1):
         flush_paragraph()
     flush_block()
 
-    # 2. Check how many distinct pedagogical markers were found
-    marker_blocks = [b for b in raw_blocks if b.get("rule", "").startswith("pedagogical_marker")]
-
-    # If chapter has multiple distinct pedagogical activity sections (e.g. Let us Recite, Let us Think, etc.)
-    if len(marker_blocks) >= 2:
-        # Merge micro-sections (< 15 words) into adjacent block
-        merged_blocks = []
-        for b in raw_blocks:
-            if not merged_blocks:
-                merged_blocks.append(b)
-            elif b["words"] < 15:
-                # Merge micro-section with previous block
-                prev = merged_blocks[-1]
-                prev["paragraphs"].extend(b["paragraphs"])
-                prev["words"] += b["words"]
-            elif merged_blocks[-1]["words"] < 15:
-                # Previous block was micro-section, merge into current
-                prev = merged_blocks.pop()
-                b["paragraphs"] = prev["paragraphs"] + b["paragraphs"]
-                b["words"] += prev["words"]
-                merged_blocks.append(b)
-            else:
-                merged_blocks.append(b)
-
-        # Normalize large blocks if any
-        normalized = []
-        for block in merged_blocks:
-            if block["words"] <= settings.TOPIC_MAX_WORDS:
-                normalized.append([block])
-            else:
-                parts = _partition_blocks(block["paragraphs"])
-                for i, part in enumerate(parts):
-                    normalized.append([{
-                        "heading": f"{block['heading']}, part {i + 1}/{len(parts)}",
-                        "paragraphs": part,
-                        "words": sum(p["words"] for p in part),
-                        "rule": f"{block['rule']} (part {i + 1}/{len(parts)})"
-                    }])
-        groups = normalized
-        trace_default = f"Split by pedagogical activity markers into {len(groups)} topics"
-
+    sections = _section_blocks(raw_blocks, title)
+    short = total <= settings.TOPIC_MAX_WORDS
+    if not sections and short:
+        groups = [[{"heading": title, "paragraphs": [
+            {"fragments": [dict(p)], "text": p["text"], "words": count_words(p["text"])} for p in pages
+        ]}]]
     else:
-        # Fallback to length-based heuristic
-        small = len(pages) <= settings.SMALL_CHAPTER_MAX_PAGES or total <= settings.SMALL_CHAPTER_MAX_WORDS
-        if small:
-            groups = [[{"heading": title, "paragraphs": [
-                {"fragments": [dict(p)], "text": p["text"], "words": count_words(p["text"])} for p in pages
-            ], "rule": "Chapter is short, kept as one topic"}]]
-            trace_default = "Chapter is short, kept as one topic"
-        else:
-            normalized = []
-            for block in raw_blocks:
-                if block["words"] <= settings.TOPIC_MAX_WORDS:
-                    normalized.append(block)
-                    continue
-                parts = _partition_blocks(block["paragraphs"])
-                for i, part in enumerate(parts):
-                    normalized.append({"heading": f"{block['heading']}, part {i + 1}/{len(parts)}",
-                                       "paragraphs": part, "words": sum(p["words"] for p in part),
-                                       "rule": f"{block.get('rule', 'heading')} (part {i + 1}/{len(parts)})"})
-            groups = _partition_blocks(normalized) if normalized else []
-            trace_default = f"Chapter is long, split into {len(groups)} topics"
+        normalized = []
+        for block in sections or raw_blocks:
+            if block["words"] <= settings.TOPIC_MAX_WORDS:
+                normalized.append(block)
+                continue
+            parts = _partition_blocks(block["paragraphs"])
+            for i, part in enumerate(parts, 1):
+                suffix = f", part {i}/{len(parts)}" if len(parts) > 1 else ""
+                normalized.append({
+                    "heading": block["heading"] + suffix,
+                    "kind": block["kind"],
+                    "paragraphs": part,
+                    "words": sum(p["words"] for p in part),
+                    "rule": block["rule"] + suffix
+                })
+        groups = [[block] for block in normalized] if sections else _partition_blocks(normalized)
 
     topics = []
     for i, group in enumerate(groups):
@@ -320,17 +396,19 @@ def split_sections(pages, chapter_title="", chapter_number=1):
         text = "\n\n".join(p["text"] for p in source)
         best_block = max(group, key=lambda block: sum(p["words"] for p in block["paragraphs"]))
         topic_heading = best_block["heading"]
-        rule_trace = best_block.get("rule", trace_default)
-        if len(groups) == 1 and trace_default == "Chapter is short, kept as one topic":
+        if short and not sections:
             rule_trace = "Chapter is short, kept as one topic"
-        elif trace_default.startswith("Chapter is long"):
-            rule_trace = trace_default
+        elif total > settings.SMALL_CHAPTER_MAX_WORDS and len(pages) > settings.SMALL_CHAPTER_MAX_PAGES:
+            rule_trace = f"Chapter is long, split into {len(groups)} topics"
+        else:
+            rule_trace = best_block["rule"]
 
         topics.append({
             "topic_number": i + 1,
             "chapter_number": chapter_number,
             "chapter_title": title,
             "name": topic_heading,
+            "numbered_section": best_block.get("kind") == "section",
             "start_page": source[0]["page_number"],
             "end_page": source[-1]["page_number"],
             "text": text,

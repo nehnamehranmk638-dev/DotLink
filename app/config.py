@@ -17,6 +17,7 @@ class Settings:
     STORAGE_LOCAL_DIR: str = os.getenv("STORAGE_LOCAL_DIR", str(BASE_DIR / "local_storage"))
 
     # Supabase Credentials
+    DATABASE_URL: str = os.getenv("DATABASE_URL", "").strip()
     SUPABASE_URL: str = os.getenv("SUPABASE_URL", "")
     SUPABASE_SERVICE_KEY: str = os.getenv("SUPABASE_SERVICE_KEY", "")
     SUPABASE_JWT_SECRET: str = os.getenv("SUPABASE_JWT_SECRET", "super-secret-dotlink-dev-jwt-key-minimum-32-chars-long")
@@ -26,6 +27,7 @@ class Settings:
     GEMINI_API_KEY: str = os.getenv("GEMINI_API_KEY", "")
     GROQ_HEAVY_MODEL: str = "openai/gpt-oss-120b"
     GROQ_LIGHT_MODEL: str = "openai/gpt-oss-20b"
+    GROQ_VISION_MODEL: str = os.getenv("GROQ_VISION_MODEL", "qwen/qwen3.8-27b")
     GEMINI_FALLBACK_MODEL: str = "gemini-3.8-flash"
     GEMINI_REQUEST_TIMEOUT_SECONDS: float = 60.0
 

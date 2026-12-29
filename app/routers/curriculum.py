@@ -4,7 +4,7 @@ import uuid
 import traceback
 from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form, BackgroundTasks
-from app.db import get_db
+from app.db import get_db, lock_for_update
 from app.deps import get_current_parent, verify_topic_ownership, verify_textbook_ownership
 from app.models.schemas import (
     TopicOut,
@@ -17,8 +17,9 @@ from app.models.schemas import (
     SourcePageOut
 )
 from app.agents.ncert_agent import run_ncert_fetch_and_chunk
-from app.agents.chunking_agent import run_textbook_chunking_agent
-from app.services.pdf_ncert import ingest_uploaded_textbook, extract_pdf_pages, validate_selectable_text, extract_metadata_from_pages
+from app.agents.chunking_agent import plan_saved_textbook, plan_textbook, run_textbook_chunking_agent
+from app.services.pdf_ncert import (ingest_uploaded_textbook, extract_pdf_pages, read_scanned_pages,
+                                    validate_selectable_text, extract_metadata_from_pages)
 from app.agents.lesson_revision_agent import run_lesson_and_revision_agent
 from app.agents.quiz_agent import run_quiz_agent
 from app.agents.loop import log_agent_step
@@ -65,6 +66,7 @@ async def _generate_lesson_and_quizzes(topic_id: str, previous_status: str):
         await db.commit()
     except Exception as e:
         # On failure: restore previous status and log error
+        await db.rollback()
         err_msg = f"Generation failed: {str(e)}\n{traceback.format_exc()}"
         await log_agent_step(db, run_id, topic_id, "generation_runner", 99, "generation_job", {}, err_msg)
         await db.execute("UPDATE topics SET status = ? WHERE id = ?", (previous_status, topic_id))
@@ -75,7 +77,7 @@ async def _generate_lesson_and_quizzes(topic_id: str, previous_status: str):
 @router.post("/curriculum/upload-textbook")
 async def upload_and_chunk_textbook(
     file: UploadFile = File(...),
-    grade: Optional[int] = Form(None),
+    grade: Optional[int] = Form(None, ge=1, le=12),
     subject_tag: str = Form(...),
     title: Optional[str] = Form(None),
     parent: dict = Depends(get_current_parent)
@@ -101,6 +103,7 @@ async def upload_and_chunk_textbook(
     db = await get_db()
     try:
         pages = await asyncio.to_thread(extract_pdf_pages, pdf_bytes)
+        await read_scanned_pages(pdf_bytes, pages)
         validate_selectable_text(pages)
         meta = extract_metadata_from_pages(pages, filename=file.filename)
 
@@ -128,6 +131,7 @@ async def upload_and_chunk_textbook(
                     clean_title = f"{subject_tag} Grade {grade}"
                 is_fallback_title = True
 
+        prepared = await plan_textbook(pages, clean_title, subject_tag, grade)
         textbook_id, page_count, pages = await ingest_uploaded_textbook(
             parent_id=parent["id"],
             grade=grade,
@@ -144,7 +148,8 @@ async def upload_and_chunk_textbook(
             grade=grade,
             subject_tag=subject_tag,
             db=db,
-            is_fallback_title=is_fallback_title
+            is_fallback_title=is_fallback_title,
+            prepared=prepared,
         )
         return result
     except ValueError as ve:
@@ -152,7 +157,7 @@ async def upload_and_chunk_textbook(
         if "no_selectable_text" in err_str:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="no_selectable_text: The uploaded PDF does not contain selectable text (may be scanned images). Please upload a digital textbook PDF with selectable text."
+                detail="no_selectable_text: Too little readable text was found. Try a clearer scan or a searchable PDF."
             )
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=err_str)
     except Exception as e:
@@ -214,6 +219,43 @@ async def list_textbooks(parent: dict = Depends(get_current_parent)):
         ]
     finally:
         await db.close()
+
+async def _check_unused_draft(db, textbook_id, current_topic_id):
+    cursor = await db.execute("""
+        SELECT t.id, t.status, t.flagged,
+               EXISTS(SELECT 1 FROM lesson_bundles WHERE topic_id=t.id)
+               OR EXISTS(SELECT 1 FROM questions WHERE topic_id=t.id)
+               OR EXISTS(SELECT 1 FROM sessions WHERE topic_id=t.id) AS used
+        FROM topics t WHERE t.textbook_id = ?
+    """, (textbook_id,))
+    topics = await cursor.fetchall()
+    if not any(t["id"] == current_topic_id for t in topics):
+        raise HTTPException(409, "The topic list has changed. Reload this book.")
+    if any(t["status"] != "chunked" or t["used"] for t in topics):
+        raise HTTPException(409, "This book already has lesson activity. Upload a fresh copy to rebuild topics.")
+    return topics
+
+
+@router.post("/textbooks/{id}/rebuild-topics")
+async def rebuild_topics(id: str, current_topic_id: str, parent: dict = Depends(get_current_parent)):
+    """Re-read a saved upload only while its outline is still an unused draft."""
+    db = await get_db()
+    try:
+        book = await verify_textbook_ownership(id, parent["id"], db)
+        await _check_unused_draft(db, id, current_topic_id)
+        prepared = await plan_saved_textbook(db, id, book["title"], book["subject_tag"], book["grade"])
+        # Inference can take time. Recheck under the write lock before replacing drafts.
+        await lock_for_update(db, "SELECT id FROM topics WHERE textbook_id = ? ORDER BY id", (id,))
+        topics = await _check_unused_draft(db, id, current_topic_id)
+        return await run_textbook_chunking_agent(
+            id, book["grade"], book["subject_tag"], db,
+            is_fallback_title=any(t["flagged"] for t in topics), prepared=prepared,
+        )
+    except ValueError as error:
+        raise HTTPException(400, str(error)) from error
+    finally:
+        await db.close()
+
 
 @router.get("/textbooks/{id}/topics", response_model=List[TopicOut])
 async def list_topics_for_textbook(id: str, parent: dict = Depends(get_current_parent)):
@@ -305,7 +347,9 @@ async def trigger_generation(
                     "topic_ids": [replacement["id"] for replacement in rerun["topics"]], "status": "generating"}
 
         # Mark as generating
-        await db.execute("UPDATE topics SET status = 'generating' WHERE id = ?", (id,))
+        updated = await db.execute("UPDATE topics SET status = 'generating' WHERE id = ? AND status = ?", (id, prev_status))
+        if not updated.rowcount:
+            raise HTTPException(409, "The topic list has changed. Reload this book.")
         await db.commit()
 
         background_tasks.add_task(background_generate_lesson_and_quizzes, id, prev_status)

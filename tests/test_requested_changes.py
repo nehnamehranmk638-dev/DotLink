@@ -6,6 +6,7 @@ from httpx import AsyncClient, ASGITransport
 from app.main import app
 from app.config import settings
 from app.db import init_db, get_db
+from app.deps import create_access_token
 from app.agents.chunking_agent import run_textbook_chunking_agent
 from app.agents.lesson_revision_agent import run_lesson_and_revision_agent, build_deterministic_lesson
 from app.agents.topic_source import get_topic_pages
@@ -23,6 +24,35 @@ async def seed(pages, chapter_title='Patterns'):
     await db.executemany("INSERT INTO source_pages (id,textbook_id,page_number,text) VALUES (?,?,?,?)", [(str(uuid.uuid4()),textbook_id,p['page_number'],p['text']) for p in pages])
     await db.commit()
     return db, parent_id, child_id, textbook_id
+
+
+@pytest.mark.asyncio
+async def test_rebuild_only_replaces_current_unused_draft():
+    pages = [{'page_number': 1, 'text': 'Chapter 1: Shapes\n1.1 Circles\nDraw a round ball.\n1.2 Squares\nDraw four equal sides.'}]
+    db, parent_id, _, book_id = await seed(pages, 'Shapes')
+    try:
+        old_id = str(uuid.uuid4())
+        await db.execute("""INSERT INTO topics
+            (id, textbook_id, chapter_name, name, subject_tag, start_page, end_page)
+            VALUES (?, ?, 'Shapes', 'Shapes', 'Maths', 1, 1)""", (old_id, book_id))
+        await db.commit()
+        url = f'/textbooks/{book_id}/rebuild-topics'
+        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
+            client.headers['Authorization'] = 'Bearer ' + create_access_token({'sub': parent_id})
+            response = await client.post(url, params={'current_topic_id': old_id})
+            assert response.status_code == 200
+            topics = response.json()['topics']
+            assert [t['name'] for t in topics] == ['Circles', 'Squares']
+            assert (await client.post(url, params={'current_topic_id': old_id})).status_code == 409
+            for status in ('generating', 'approved'):
+                await db.execute('UPDATE topics SET status=? WHERE id=?', (status, topics[1]['id']))
+                await db.commit()
+                blocked = await client.post(url, params={'current_topic_id': topics[0]['id']})
+                assert blocked.status_code == 409
+            saved = (await client.get(f'/textbooks/{book_id}/topics')).json()
+            assert [t['id'] for t in saved] == [t['id'] for t in topics]
+    finally:
+        await db.close()
 
 
 @pytest.mark.asyncio

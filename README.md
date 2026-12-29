@@ -21,7 +21,7 @@ During live learning, the app is **100% deterministic Python with ZERO LLM calls
 |---|---|
 | **Frontend** | React 18, Vite, Vanilla CSS (tokens, glassmorphism, responsive, no Tailwind), React Router v6, Chart.js (`react-chartjs-2`), Web SpeechSynthesis API, Server-Sent Events (`EventSource`) |
 | **Backend** | FastAPI (Python 3.11+), Pydantic v2, pypdf, RapidFuzz, httpx, pytest, pytest-asyncio, uvicorn |
-| **Database & Auth** | Supabase Postgres (with dual local async SQLite engine for offline/test environments), Supabase Auth (JWT), private Storage bucket |
+| **Database & Auth** | Supabase PostgreSQL on Render, SQLite for local development, app-managed JWTs and bcrypt. PostgreSQL stores the original PDFs in the private `dotlink.textbook_files` table. |
 | **LLM Services** | Groq API (`openai/gpt-oss-120b` for heavy lesson & quiz generation, `openai/gpt-oss-20b` for light chunking), with automated exponential backoff and fallback to Google Gemini (`gemini-2.0-flash`) |
 | **Deployment** | Render web service specification (`render.yaml`). *Note: In-process SSE Pub/Sub operates on a single Render instance.* |
 
@@ -130,9 +130,13 @@ npm run dev
 ```
 Open `http://localhost:5173` in your browser.
 
-### 5. Supabase Setup
-- Run the SQL statements in `sql/schema.sql` inside the Supabase SQL editor to create all 12 tables, indexes, and constraints.
-- To seed 2 weeks of realistic child learning history for the Parent Dashboard Chart.js graphs, run `sql/seed_demo.sql`.
+### 5. Supabase and Render
+
+Leave `DATABASE_URL` empty for local SQLite development. In the Supabase project, choose **Connect → Session pooler** (port 5432). Use the PostgreSQL URI with the database password URL-encoded. Store it as the backend-only secret `DATABASE_URL` in Render. Keep the same `SUPABASE_JWT_SECRET` across deploys.
+
+The API initializes the private `dotlink` schema from `sql/schema.sql` on startup. Use the schema owner connection. Render startup requires a working PostgreSQL connection. Check that `/health` reports `"database": "postgresql"` after deploying.
+
+Changing databases starts a separate data set. Before replacing an existing SQLite deployment, preserve its database and associated PDF directory if needed. For an intentional import, set the destination `DATABASE_URL` in a separate shell and run `python scripts/migrate_sqlite.py path/to/dotlink.db --storage path/to/local_storage`. Conflicting records abort the transaction. The import reports missing files and preserves records with broken references in `dotlink.migration_recovery`. The demo seed script is for SQLite.
 
 ---
 

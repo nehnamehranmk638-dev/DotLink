@@ -30,12 +30,32 @@ beforeEach(() => {
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
 describe('Curriculum upload results', () => {
+  it('rebuilds a saved chapter into independently playable topics', async () => {
+    api.getTextbooks.mockResolvedValue([book]);
+    api.getTopics.mockResolvedValue([{ ...topic, name: topic.chapter_title }]);
+    vi.spyOn(api, 'rebuildTopics').mockResolvedValue({
+      chapters: [{ chapter_number: 1 }],
+      topics: [
+        { ...topic, id: 'a', name: 'Circles', end_page: 1 },
+        { ...topic, id: 'b', name: 'Squares', topic_number: 2, start_page: 2 }
+      ]
+    });
+    render(<MemoryRouter><Curriculum /></MemoryRouter>);
+    expect(await screen.findByText('Full chapter')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Rebuild topics' }));
+    expect(await screen.findByText('Topic 1.1: Circles')).toBeInTheDocument();
+    expect(screen.getByText('Topic 1.2: Squares')).toBeInTheDocument();
+    expect(api.rebuildTopics).toHaveBeenCalledWith(book.id, topic.id);
+    expect(screen.getAllByRole('button', { name: /Generate Lesson/ })).toHaveLength(2);
+  });
+
   it('displays generated status and ready to play without review step', async () => {
     api.getTextbooks.mockResolvedValue([book]);
     api.getTopics.mockResolvedValue([{ ...topic, status: 'approved' }]);
     render(<MemoryRouter><Curriculum /></MemoryRouter>);
     expect(await screen.findByRole('button', { name: '✓ Generated', exact: true })).toBeInTheDocument();
     expect(screen.getByText('✓ Ready to Play')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Rebuild topics' })).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Review Lesson' })).not.toBeInTheDocument();
     expect(screen.queryByText('AWAITING PARENT REVIEW')).not.toBeInTheDocument();
   });

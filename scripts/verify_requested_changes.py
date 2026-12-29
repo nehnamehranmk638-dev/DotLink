@@ -15,6 +15,8 @@ import app.db as database
 OUTPUT = ROOT / 'local_storage' / 'verification'
 OUTPUT.mkdir(parents=True, exist_ok=True)
 database.DB_FILE = str(OUTPUT / 'preview.db')
+settings.DATABASE_URL = ''
+settings.ENVIRONMENT = 'test'
 settings.STORAGE_LOCAL_DIR = str(OUTPUT / 'storage')
 settings.GROQ_API_KEY = ''
 settings.GEMINI_API_KEY = ''

@@ -140,7 +140,7 @@ async def get_play_topics(child_id: str, parent: dict = Depends(get_current_pare
             SELECT t.textbook_id, t.chapter_number, MAX(t.chapter_title) as chapter_title,
                    MAX(t.subject_tag) as subject_tag
             FROM topics t JOIN textbooks tb ON tb.id = t.textbook_id
-            WHERE tb.parent_id = ? GROUP BY t.textbook_id, t.chapter_number
+            WHERE tb.parent_id = ? GROUP BY t.textbook_id, t.chapter_number, tb.created_at
             ORDER BY tb.created_at, t.chapter_number
         """, (parent["id"],))
         chapters = [dict(row) for row in await chapter_cursor.fetchall()]

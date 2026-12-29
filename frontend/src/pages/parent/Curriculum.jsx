@@ -14,6 +14,21 @@ const AVAILABLE_TAGS = [
   'Social Studies'
 ];
 
+function pageRange(start, end) {
+  return start === end ? `Page ${start}` : `Pages ${start}–${end}`;
+}
+
+function outlineMessage(result) {
+  const chapters = result.chapters?.length || 1;
+  const topics = result.topics?.length || 0;
+  const counts = `${chapters} ${chapters === 1 ? 'chapter' : 'chapters'} and ${topics} ${topics === 1 ? 'topic' : 'topics'}`;
+  if (result.outline_method === 'fallback') {
+    return `Found ${counts}. Some sections used local analysis because AI results were unavailable or could not be verified. You can retry with Rebuild topics.`;
+  }
+  const method = result.outline_method === 'ai' ? 'AI and textbook structure' : 'textbook structure';
+  return `Found ${counts} using ${method}.`;
+}
+
 export default function Curriculum() {
   const navigate = useNavigate();
   const [children, setChildren] = useState([]);
@@ -30,6 +45,7 @@ export default function Curriculum() {
   const [isAnimating, setIsAnimating] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
   const [loadingAction, setLoadingAction] = useState(false);
+  const [rebuilding, setRebuilding] = useState(false);
   const [statusMessage, setStatusMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
   const [curriculumError, setCurriculumError] = useState('');
@@ -203,7 +219,7 @@ export default function Curriculum() {
     }
 
     setLoadingAction(true);
-    setStatusMessage('Agent 1: Extracting digital pages and chunking into Chapters & Sub-Topics...');
+    setStatusMessage('Reading the textbook and identifying chapters and topics…');
     setErrorMessage('');
 
     try {
@@ -213,9 +229,7 @@ export default function Curriculum() {
       formData.append('grade', grade || activeChild?.grade || 4);
 
       const res = await api.uploadAndChunkTextbook(formData);
-      const chCount = res.chapters ? res.chapters.length : 1;
-      const topCount = res.topics ? res.topics.length : 0;
-      setStatusMessage(`Success! Organized "${res.title}" into ${chCount} Chapter(s) and ${topCount} Sub-Topics.`);
+      setStatusMessage(outlineMessage(res));
 
       // The upload already returned its chapters. Show them immediately, even
       // if the follow-up refresh is temporarily unavailable.
@@ -236,6 +250,7 @@ export default function Curriculum() {
       // Reload textbooks and auto-select new textbook
       await loadData(res.textbook_id);
     } catch (err) {
+      setStatusMessage('');
       setErrorMessage(err.message || 'Textbook processing failed.');
     } finally {
       setLoadingAction(false);
@@ -254,6 +269,21 @@ export default function Curriculum() {
     animate('.ring-fill', { strokeDashoffset: 226, duration: 0 });
     animate('.icon-check', { opacity: 0, scale: 0, duration: 0 });
     animate('.icon-arrow', { opacity: 1, scale: 1, translateY: 0, duration: 0 });
+  };
+
+  const handleRebuildTopics = async () => {
+    setRebuilding(true);
+    setCurriculumError('');
+    try {
+      const result = await api.rebuildTopics(selectedTextbook.id, topics[0].id);
+      setTopics(result.topics);
+      setExpandedChapters(Object.fromEntries(result.chapters.map(ch => [ch.chapter_number, true])));
+      setStatusMessage(outlineMessage(result));
+    } catch (err) {
+      setCurriculumError(err.message);
+    } finally {
+      setRebuilding(false);
+    }
   };
 
   const handleGenerateLesson = async (topicId) => {
@@ -407,7 +437,7 @@ export default function Curriculum() {
               boxShadow: '0 4px 12px rgba(0,0,0,0.05)'
             }}
           >
-            ✓ {statusMessage}
+            {statusMessage}
           </div>
         )}
         {errorMessage && (
@@ -668,7 +698,7 @@ export default function Curriculum() {
                         cursor: 'pointer'
                       }}
                     >
-                      {[1, 2, 3, 4, 5, 6, 7, 8].map((g) => (
+                      {Array.from({ length: 12 }, (_, index) => index + 1).map((g) => (
                         <option key={g} value={g}>Grade {g}</option>
                       ))}
                     </select>
@@ -679,7 +709,7 @@ export default function Curriculum() {
                   <button
                     type="button"
                     onClick={handleSaveTagAndProcess}
-                    disabled={loadingAction}
+                    disabled={loadingAction || rebuilding}
                     style={{
                       background: '#6a9a73',
                       color: 'white',
@@ -758,6 +788,7 @@ export default function Curriculum() {
                   return (
                     <button
                       key={tb.id}
+                      disabled={rebuilding}
                       onClick={() => handleSelectTextbook(tb)}
                       style={{
                         padding: '10px 20px',
@@ -787,8 +818,19 @@ export default function Curriculum() {
                     {selectedTextbook.title}
                   </h3>
                   <p style={{ color: '#6b7280', fontSize: '14px', fontWeight: 600, margin: 0 }}>
-                    Subject: {selectedTextbook.subject_tag} · Grade: {selectedTextbook.grade} · {topics.length} Sub-Topics Extracted
+                    Subject: {selectedTextbook.subject_tag} · Grade: {selectedTextbook.grade} · {chaptersList.length} {chaptersList.length === 1 ? 'chapter' : 'chapters'} · {topics.length} {topics.length === 1 ? 'topic' : 'topics'}
                   </p>
+                  {topics.length > 0 && topics.every(t => t.status === 'chunked') && (
+                    <button
+                      type="button"
+                      className="btn"
+                      disabled={rebuilding || loadingAction}
+                      onClick={handleRebuildTopics}
+                      style={{ marginTop: '10px', padding: '6px 14px', fontSize: '14px', background: '#f3e8ff', color: '#6b21a8' }}
+                    >
+                      {rebuilding ? 'Rebuilding topics…' : 'Rebuild topics'}
+                    </button>
+                  )}
                 </div>
 
                 {chaptersList.length === 0 ? (
@@ -830,7 +872,7 @@ export default function Curriculum() {
                                 Chapter {ch.chapter_number}: {(ch.chapter_title || '').replace(/^Chapter\s*\d+[:\s\-]*/i, '')}
                               </span>
                               <span style={{ marginLeft: '12px', fontSize: '13px', fontWeight: 700, color: '#7c3aed' }}>
-                                Pages {ch.min_page} to {ch.max_page} · ({ch.topics.length} sub-topics)
+                                {pageRange(ch.min_page, ch.max_page)} · {ch.topics.length === 1 ? '1 topic' : `${ch.topics.length} topics`}
                               </span>
                             </div>
                             <span style={{ fontSize: '18px', fontWeight: 800, color: '#6d28d9' }}>
@@ -845,8 +887,10 @@ export default function Curriculum() {
                                 const isGenerated = t.status === 'approved' || t.status === 'generated' || t.status === 'needs_review';
                                 const isGenerating = t.status === 'generating';
                                 const isChunked = !isGenerated && !isGenerating;
-                                const cleanTopicName = (t.name || '').replace(/^(?:Topic\s*)?\d+(\.\d+)?[:\s\-]*/i, '');
-                                const topicDisplayTitle = `Topic ${ch.chapter_number}.${t.topic_number || 1}: ${cleanTopicName}`;
+                                const cleanTopicName = (t.name || '').replace(/^(?:Topic\s*\d+(?:\.\d+)?|\d+\.\d+)[:\s\-]+/i, '');
+                                const topicDisplayTitle = ch.topics.length === 1 && cleanTopicName === ch.chapter_title
+                                  ? 'Full chapter'
+                                  : `Topic ${ch.chapter_number}.${t.topic_number || 1}: ${cleanTopicName}`;
 
                                 return (
                                   <div
@@ -869,7 +913,7 @@ export default function Curriculum() {
                                           {topicDisplayTitle}
                                         </span>
                                         <span style={{ fontSize: '12px', fontWeight: 700, color: '#4b5563', backgroundColor: '#e5e7eb', padding: '2px 8px', borderRadius: '6px' }}>
-                                          Pages {t.start_page}–{t.end_page}
+                                          {pageRange(t.start_page, t.end_page)}
                                         </span>
                                         {isGenerated && (
                                           <span style={{ backgroundColor: '#dcfce7', color: '#15803d', fontSize: '12px', fontWeight: 800, padding: '2px 8px', borderRadius: '6px' }}>
@@ -962,6 +1006,7 @@ export default function Curriculum() {
                                         <button
                                           type="button"
                                           onClick={() => handleGenerateLesson(t.id)}
+                                          disabled={rebuilding}
                                           style={{
                                             backgroundColor: '#6a9a73',
                                             color: '#ffffff',

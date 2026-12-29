@@ -13,14 +13,17 @@ async def log_agent_step(
     step_num: int,
     tool_name: str,
     args: Dict[str, Any],
-    result_summary: str
+    result_summary: str,
+    *,
+    commit: bool = True
 ):
     step_id = str(uuid.uuid4())
     await db.execute("""
         INSERT INTO agent_steps (id, run_id, topic_id, agent_name, step_num, tool_name, args_json, result_summary)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     """, (step_id, run_id, topic_id, agent_name, step_num, tool_name, json.dumps(args), result_summary[:500]))
-    await db.commit()
+    if commit:
+        await db.commit()
 
 async def run_agent_loop(
     agent_name: str,

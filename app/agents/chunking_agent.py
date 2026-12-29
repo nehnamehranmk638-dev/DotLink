@@ -1,152 +1,48 @@
-import json
+import asyncio
 import re
 import uuid
 from typing import Dict, Any, List, Optional
-from app.config import settings
-from app.db import get_db
 from app.models.schemas import (
     CurriculumHierarchySubmission,
     ChapterChunk,
     SubTopicChunk
 )
-from app.agents.loop import run_agent_loop, log_agent_step
-from app.agents.tools import split_sections
+from app.agents.loop import log_agent_step
+from app.agents.semantic_outline import infer_chapters
+from app.agents.tools import split_sections, count_words
+from app.agents.topic_source import get_topic_pages
 from app.services.pdf_ncert import find_running_headers_and_footers, is_toc_page_text
 
-CHUNKING_AGENT_TOOLS = [
-    {
-        "type": "function",
-        "function": {
-            "name": "get_textbook_overview",
-            "description": "Returns total page count and preview of each page to see macro structure and chapter boundaries.",
-            "parameters": {
-                "type": "object",
-                "properties": {},
-                "required": []
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "read_page_range",
-            "description": "Reads the full text of specific pages (capped at 5 pages per call) to inspect chapter boundaries and sub-topic details.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "start_page": {"type": "integer", "description": "Starting page number (1-indexed)"},
-                    "end_page": {"type": "integer", "description": "Ending page number (inclusive, max 5 pages)"}
-                },
-                "required": ["start_page", "end_page"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "search_textbook",
-            "description": "Searches across textbook source pages for chapter headings, section titles, numbers, or keywords.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "query": {"type": "string", "description": "Search keyword or phrase, e.g. 'Chapter 1' or 'Big Numbers'"}
-                },
-                "required": ["query"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "split_sections",
-            "description": "Measures chapter pages and splits into topics according to chunking policy (small chapter = 1 topic, large chapter = ~1200 word topics).",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "start_page": {"type": "integer"},
-                    "end_page": {"type": "integer"}
-                },
-                "required": ["start_page", "end_page"]
-            }
-        }
-    },
-    {
-        "type": "function",
-        "function": {
-            "name": "submit_curriculum_hierarchy",
-            "description": "Submits the final hierarchical curriculum structure: Level 1 Chapters and Level 2 Sub-Topics with verified page ranges.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "subject_tag": {"type": "string", "description": "Subject tag, e.g. Maths, English, Science, EVS, Hindi, Social Studies"},
-                    "chapters": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "chapter_number": {"type": "integer"},
-                                "chapter_title": {"type": "string"},
-                                "start_page": {"type": "integer"},
-                                "end_page": {"type": "integer"},
-                                "topics": {
-                                    "type": "array",
-                                    "items": {
-                                        "type": "object",
-                                        "properties": {
-                                            "topic_number": {"type": "integer"},
-                                            "name": {"type": "string", "description": "Clear, child-friendly sub-topic title"},
-                                            "summary": {"type": "string", "description": "1-sentence overview of what this sub-topic covers"},
-                                            "start_page": {"type": "integer"},
-                                            "end_page": {"type": "integer"}
-                                        },
-                                        "required": ["topic_number", "name", "summary", "start_page", "end_page"]
-                                    }
-                                }
-                            },
-                            "required": ["chapter_number", "chapter_title", "start_page", "end_page", "topics"]
-                        }
-                    }
-                },
-                "required": ["subject_tag", "chapters"]
-            }
-        }
-    }
-]
+def _lesson_pages(pages, running):
+    """Strip navigation at page edges without dropping numbers from tables or examples."""
+    result = []
+    in_answers = False
+    for page in pages:
+        if is_toc_page_text(page["text"]):
+            continue
+        lines = page["text"].strip().splitlines()
+        cleaned = []
+        for index, line in enumerate(lines):
+            norm = " ".join(line.lower().split())
+            if index < 3 or index >= len(lines) - 3:
+                if norm == "back to contents" or re.fullmatch(r"page\s+\d+(?:\s+of\s+\d+)?", norm):
+                    continue
+                if norm == str(page["page_number"]) and (not cleaned or index == len(lines) - 1):
+                    continue
+                if norm in running and ("|" in norm or re.search(r"\b(?:grade|class)\s+\d+", norm)):
+                    continue
+            cleaned.append(line)
+        text = "\n".join(cleaned).strip()
+        if re.match(r"^(?:answer keys?|answers to exercises|solutions to exercises|glossary)\s*:?\s*(?:\n|$)", text, re.I):
+            in_answers = True
+        if in_answers:
+            if not re.match(r"^(?:chapter|unit|lesson|theme|part)\s*\d+", text, re.I):
+                continue
+            in_answers = False
+        if text:
+            result.append({"page_number": page["page_number"], "text": text})
+    return result
 
-def is_toc_page(text: str) -> bool:
-    """Detects if a page is a Table of Contents / Index page."""
-    lines = [l.strip().lower() for l in text.splitlines() if l.strip()]
-    for line in lines[:5]:
-        if line in ["contents", "table of contents", "index", "syllabus"]:
-            return True
-        if re.match(r'^(contents|table of contents)\b', line):
-            return True
-    return False
-
-def clean_page_lines(page_text: str) -> List[str]:
-    """Filters out running headers, footers, and page numbers."""
-    lines = [l.strip() for l in page_text.splitlines() if l.strip()]
-    cleaned = []
-    for l in lines:
-        if re.search(r'^(maths magic|science discoveries|dotlink demo|back to contents|page \d+|\d+)$', l, re.IGNORECASE):
-            continue
-        if re.search(r'^(maths magic\s*\|\s*grade\s*\d+)$', l, re.IGNORECASE):
-            continue
-        cleaned.append(l)
-    return cleaned
-
-def extract_summary_from_lines(lines: List[str], heading_idx: int) -> str:
-    """Extracts the first informative sentence under a topic heading."""
-    for line in lines[heading_idx+1:heading_idx+6]:
-        clean = line.strip()
-        if not clean or len(clean) < 15:
-            continue
-        if re.search(r'^(chapter|topic|\d+\.\d+|worked example|try it|key points)', clean, re.IGNORECASE):
-            continue
-        s = re.split(r'(?<=[.!?])\s+', clean)[0]
-        if len(s) >= 15:
-            return s[:180].strip()
-    return ""
 
 def extract_curriculum_structure(
     pages_rows: List[Dict[str, Any]],
@@ -160,22 +56,32 @@ def extract_curriculum_structure(
     Pass 2: Content-aware pedagogical section chunking per chapter.
     """
     running_headers = find_running_headers_and_footers(pages_rows)
-    content_pages = [p for p in pages_rows if not is_toc_page_text(p["text"])]
+    content_pages = _lesson_pages(pages_rows, running_headers)
+    outline, _ = _structure(content_pages, running_headers, textbook_title, subject_tag)
+    return outline
+
+
+def _structure(content_pages, running_headers, textbook_title, subject_tag):
     if not content_pages:
-        content_pages = pages_rows
+        raise ValueError("No lesson text found outside the contents pages.")
 
     chap_re = re.compile(r'^(?:Chapter|Unit|Lesson|Theme|Part)\s*(\d+)(?:[:\s\.\-–—]+([^\n\r]+))?$', re.IGNORECASE)
     num_title_re = re.compile(r'^(\d+)[\.\s\-–—]+([A-Z][A-Za-z0-9\s,\-–—\']{2,60})$')
+    label_counts = [
+        sum(bool(chap_re.match(line.strip())) for line in page["text"].splitlines())
+        for page in content_pages
+    ]
+    has_chapter_labels = any(label_counts)
 
     detected_chapters = []
 
-    for p in content_pages:
+    for page_index, p in enumerate(content_pages):
         p_num = p['page_number']
         raw_lines = [l.strip() for l in p['text'].splitlines() if l.strip()]
         clean_lines = []
         for l in raw_lines:
             norm = re.sub(r'\s+', ' ', l).strip().lower()
-            if norm in running_headers:
+            if norm in running_headers and not chap_re.match(l):
                 continue
             if re.match(r'^(?:page\s*)?\d+$', l, re.IGNORECASE):
                 continue
@@ -192,7 +98,7 @@ def extract_curriculum_structure(
                 # Check next lines for story title or sub-title
                 for next_line in clean_lines[idx+1:idx+4]:
                     sm = num_title_re.match(next_line)
-                    if sm and not re.match(r'^(?:let us|activity|exercise|problem)\b', next_line, re.IGNORECASE):
+                    if sm and (not c_title or line.lower().startswith("unit")):
                         story_title = sm.group(2).strip()
                         c_title = story_title or c_title
                         break
@@ -201,12 +107,12 @@ def extract_curriculum_structure(
                         break
                 chap_match = (c_num, c_title or f"Chapter {c_num}")
                 break
-            elif nm:
+            elif nm and not has_chapter_labels:
                 c_num = int(nm.group(1))
                 c_title = nm.group(2).strip()
                 # Check if this could be a chapter start
                 expected_num = (detected_chapters[-1]['chapter_number'] + 1) if detected_chapters else 1
-                if c_num == expected_num or (not detected_chapters and c_num == 1) or idx == 0:
+                if c_num == expected_num and idx == 0:
                     if not re.match(r'^(?:let us|activity|exercise|problem|worked example|try this)\b', c_title, re.IGNORECASE):
                         chap_match = (c_num, c_title)
                         break
@@ -216,7 +122,9 @@ def extract_curriculum_structure(
             c_title = re.sub(r'^(?:Chapter|Unit|Lesson|Theme|Part)\s*[\d\.\-:]+\s*', '', c_title, flags=re.IGNORECASE).strip()
             c_title = re.sub(r'^\d+\.?\s*', '', c_title).strip()
             c_title = re.sub(r'[:\s#*_\-]+$', '', c_title).strip()
-            if not c_title:
+            if c_num < 1:
+                continue
+            if len(c_title) < 2:
                 c_title = f"Chapter {c_num}"
 
             if detected_chapters and detected_chapters[-1]['chapter_number'] == c_num and detected_chapters[-1]['chapter_title'].lower() == c_title.lower():
@@ -224,7 +132,7 @@ def extract_curriculum_structure(
                 pass
             else:
                 if detected_chapters:
-                    detected_chapters[-1]['end_page'] = p_num - 1
+                    detected_chapters[-1]['end_page'] = content_pages[page_index - 1]['page_number']
                 detected_chapters.append({
                     'chapter_number': c_num,
                     'chapter_title': c_title,
@@ -252,20 +160,7 @@ def extract_curriculum_structure(
     for c in detected_chapters:
         c_pages = [p for p in content_pages if c['start_page'] <= p['page_number'] <= c['end_page']]
         section_topics = split_sections(c_pages, chapter_title=c['chapter_title'], chapter_number=c['chapter_number'])
-        c['topics'] = [
-            {
-                'topic_number': st['topic_number'],
-                'name': st['name'],
-                'summary': st.get('summary', f"Exploration of {st['name']}."),
-                'start_page': st['start_page'],
-                'end_page': st['end_page'],
-                'decision_trace': st.get('decision_trace', ''),
-                'text': st['text'],
-                'word_count': st['word_count'],
-                'source_pages': st['source_pages']
-            }
-            for st in section_topics
-        ]
+        c['topics'] = section_topics
 
     final_chapters = []
     for c in detected_chapters:
@@ -278,10 +173,85 @@ def extract_curriculum_structure(
             topics=sub_topics
         ))
 
-    return CurriculumHierarchySubmission(
-        subject_tag=subject_tag,
-        chapters=final_chapters
+    # When chapters share a page, the page-based outline cannot separate them.
+    reliable = has_chapter_labels and max(label_counts) == 1 and sum(label_counts) == len(final_chapters)
+    return CurriculumHierarchySubmission(subject_tag=subject_tag, chapters=final_chapters), reliable
+
+
+async def plan_textbook(pages, title, subject, grade):
+    running = find_running_headers_and_footers(pages)
+    content = _lesson_pages(pages, running)
+    baseline, labelled = await asyncio.to_thread(_structure, content, running, title, subject)
+    # Plain numbered exercises are weak evidence of a chapter. In the absence of
+    # explicit labels allow the model to see the entire sequence, including page 1.
+    numbers = [ch.chapter_number for ch in baseline.chapters]
+    if numbers != sorted(set(numbers)):
+        labelled = False
+        for index, chapter in enumerate(baseline.chapters, 1):
+            chapter.chapter_number = index
+    sections = baseline.chapters if labelled else [None]
+    slots = asyncio.Semaphore(2)
+
+    async def analyze(section):
+        if section and len(section.topics) > 1 and all(t.numbered_section for t in section.topics):
+            return [section], "structure"
+        source = content
+        if section:
+            source = [p for p in content if section.start_page <= p["page_number"] <= section.end_page]
+        async with slots:
+            inferred = await infer_chapters(
+                source, subject, grade,
+                fixed_chapter=section.chapter_title if section else "",
+                first_number=section.chapter_number if section else 1,
+            )
+        if inferred:
+            return inferred, "ai"
+        fallback = [section] if section else baseline.chapters
+        for ch in fallback:
+            for topic in ch.topics:
+                topic.decision_trace = "AI unavailable or unverified. " + topic.decision_trace
+        return fallback, "fallback"
+
+    results = await asyncio.gather(*(analyze(section) for section in sections))
+    chapters = [chapter for group, _ in results for chapter in group]
+    methods = {method for _, method in results}
+    method = next(m for m in ("fallback", "ai", "structure") if m in methods)
+    return CurriculumHierarchySubmission(subject_tag=subject, chapters=chapters), method
+
+
+async def _saved_chapter(db, textbook_id, chapter_number, subject):
+    """Regeneration must keep the exact same boundaries, even across model changes."""
+    cursor = await db.execute("""
+        SELECT * FROM topics WHERE textbook_id = ? AND chapter_number = ?
+        AND version = (SELECT MAX(version) FROM topics WHERE textbook_id = ?
+                       AND chapter_number = ? AND status = 'approved')
+        ORDER BY topic_number
+    """, (textbook_id, chapter_number, textbook_id, chapter_number))
+    rows = await cursor.fetchall()
+    if not rows:
+        raise ValueError("Chapter not found in saved topics")
+    topics = []
+    for row in rows:
+        pages = await get_topic_pages(db, row)
+        text = "\n".join(pages.values())
+        topics.append(SubTopicChunk(
+            topic_number=row["topic_number"], name=row["name"], summary=row["description"] or row["name"],
+            start_page=row["start_page"], end_page=row["end_page"], text=text, word_count=count_words(text),
+            source_pages=[{"page_number": n, "text": value} for n, value in pages.items()],
+            decision_trace="Reused the saved chapter outline for regeneration.",
+        ))
+    chapter = ChapterChunk(
+        chapter_number=chapter_number, chapter_title=rows[0]["chapter_title"] or rows[0]["chapter_name"],
+        start_page=topics[0].start_page, end_page=topics[-1].end_page, topics=topics
     )
+    return CurriculumHierarchySubmission(subject_tag=subject, chapters=[chapter])
+
+
+async def plan_saved_textbook(db, textbook_id, title, subject, grade):
+    cursor = await db.execute("""
+        SELECT page_number, text FROM source_pages WHERE textbook_id = ? ORDER BY page_number
+    """, (textbook_id,))
+    return await plan_textbook(await cursor.fetchall(), title, subject, grade)
 
 async def run_textbook_chunking_agent(
     textbook_id: str,
@@ -289,145 +259,47 @@ async def run_textbook_chunking_agent(
     subject_tag: str,
     db,
     chapter_number: Optional[int] = None,
-    is_fallback_title: bool = False
+    is_fallback_title: bool = False,
+    prepared=None,
 ) -> Dict[str, Any]:
     """
     Executes Agent 1 (Textbook Chunking Agent):
     Analyzes textbook pages and organizes into:
     - Level 1: Chapters (Chapter Number, Chapter Title, Start Page, End Page)
     - Level 2: Sub-Topics under each Chapter (Topic Number, Title, Summary, Start Page, End Page)
-    Combines agentic multi-tool loop with authentic document structure detection.
+    Derive the outline directly from the stored text on each page.
     """
     run_id = str(uuid.uuid4())
-
-    # Fetch textbook page count and pages
-    cursor = await db.execute("""
-        SELECT page_number, text FROM source_pages
-        WHERE textbook_id = ?
-        ORDER BY page_number ASC
-    """, (textbook_id,))
-    pages_rows = await cursor.fetchall()
-    page_count = len(pages_rows)
-    pages_map = {r["page_number"]: r["text"] for r in pages_rows}
 
     # Fetch textbook title
     tb_cursor = await db.execute("SELECT title FROM textbooks WHERE id = ?", (textbook_id,))
     tb_row = await tb_cursor.fetchone()
     textbook_title = tb_row["title"] if tb_row else f"{subject_tag} Grade {grade}"
 
-    # Extract authentic baseline structure directly from document text
-    detected_hierarchy = extract_curriculum_structure(pages_rows, textbook_title, subject_tag)
-
-    async def tool_executor(name: str, args: Dict[str, Any]) -> Dict[str, Any]:
-        if name == "get_textbook_overview":
-            overview = []
-            for p in pages_rows:
-                lines = clean_page_lines(p["text"])
-                preview = p["text"][:250].replace("\n", " ")
-                overview.append({
-                    "page_number": p["page_number"],
-                    "leading_lines": lines[:3],
-                    "preview": preview
-                })
-            return {"page_count": page_count, "pages": overview}
-
-        elif name == "read_page_range":
-            sp = max(1, args.get("start_page", 1))
-            ep = max(sp, args.get("end_page", sp))
-            ep = min(ep, sp + 4, page_count)
-            results = []
-            for p_num in range(sp, ep + 1):
-                results.append({
-                    "page_number": p_num,
-                    "text": pages_map.get(p_num, "")
-                })
-            return {"pages": results}
-
-        elif name == "search_textbook":
-            query = args.get("query", "").strip().lower()
-            if not query:
-                return {"results": []}
-            matches = []
-            for p in pages_rows:
-                if query in p["text"].lower():
-                    idx = p["text"].lower().find(query)
-                    start = max(0, idx - 40)
-                    end = min(len(p["text"]), idx + len(query) + 80)
-                    matches.append({
-                        "page_number": p["page_number"],
-                        "snippet": p["text"][start:end].replace("\n", " ")
-                    })
-                    if len(matches) >= 8:
-                        break
-        elif name == "split_sections":
-            sp = max(1, args.get("start_page", 1))
-            ep = max(sp, args.get("end_page", page_count))
-            subset_pages = [p for p in pages_rows if sp <= p["page_number"] <= ep]
-            return {"topics": split_sections(subset_pages, textbook_title)}
-
-        return {"error": f"Unknown tool: {name}"}
-
-    # Format detected structure for agent prompt
-    outline_lines = []
-    for c in detected_hierarchy.chapters:
-        outline_lines.append(f"Chapter {c.chapter_number}: {c.chapter_title} (Pages {c.start_page} to {c.end_page})")
-        for t in c.topics:
-            outline_lines.append(f"  - Topic {c.chapter_number}.{t.topic_number}: {t.name} (Pages {t.start_page} to {t.end_page}) - {t.summary}")
-    detected_outline_str = "\n".join(outline_lines)
-
-    system_prompt = (
-        f"You are Agent 1 (Textbook Chunking Agent). You analyze textbook pages for Grade {grade} {subject_tag} "
-        f"('{textbook_title}', {page_count} pages total).\n"
-        f"Your mission is hierarchical curriculum organization:\n"
-        f"1. Level 1: Divide into Chapters (chapter_number, chapter_title, start_page, end_page).\n"
-        f"2. Level 2: Subdivide each Chapter into 2 to 4 bite-sized, playable Sub-Topics (topic_number, name, summary, start_page, end_page).\n\n"
-        f"The document structural analyzer has identified the following authentic outline from the textbook pages:\n"
-        f"{detected_outline_str}\n\n"
-        f"Instructions:\n"
-        f"- Review and refine this hierarchy. Ensure each sub-topic has an engaging 1-sentence summary and verified page bounds.\n"
-        f"- You can inspect pages using read_page_range if needed.\n"
-        f"- Immediately call submit_curriculum_hierarchy to finalize the curriculum."
-    )
-
-    initial_user_msg = (
-        f"Textbook: '{textbook_title}' ({page_count} pages, Grade {grade} {subject_tag}).\n\n"
-        f"Authentic Document Outline:\n{detected_outline_str}\n\n"
-        f"Please verify and call submit_curriculum_hierarchy."
-    )
-    messages = [
-        {"role": "system", "content": system_prompt},
-        {"role": "user", "content": initial_user_msg}
-    ]
-
-    hierarchy_result = None
-
-    hierarchy_result = detected_hierarchy
     if chapter_number is not None:
-        hierarchy_result.chapters = [chapter for chapter in hierarchy_result.chapters if chapter.chapter_number == chapter_number]
-    if not hierarchy_result.chapters:
-        raise ValueError("Chapter not found in source text")
+        hierarchy_result = await _saved_chapter(db, textbook_id, chapter_number, subject_tag)
+        method = "saved"
+    else:
+        hierarchy_result, method = prepared or await plan_saved_textbook(db, textbook_id, textbook_title, subject_tag, grade)
 
     # Log trace decision lines and boundary rules for each chapter in plain words
     step_ctr = 1
     for chapter in hierarchy_result.chapters:
         num_topics = len(chapter.topics)
-        decision_line = chapter.topics[0].decision_trace if chapter.topics else "No topics"
         boundary_rules = [t.decision_trace for t in chapter.topics]
-        try:
-            await log_agent_step(
-                db, run_id, None, "chunking_agent", step_ctr, "split_sections",
-                {
-                    "chapter_number": chapter.chapter_number,
-                    "chapter_title": chapter.chapter_title,
-                    "topics_count": num_topics,
-                    "boundary_rules": boundary_rules,
-                    "sub_topics": [{"topic_number": t.topic_number, "name": t.name, "rule": t.decision_trace} for t in chapter.topics]
-                },
-                f"Chapter {chapter.chapter_number} ('{chapter.chapter_title}') partitioned into {num_topics} sub-topics. Boundary rules: {'; '.join(set(boundary_rules))}"
-            )
-            step_ctr += 1
-        except Exception:
-            pass
+        await log_agent_step(
+            db, run_id, None, "chunking_agent", step_ctr, "split_sections",
+            {
+                "chapter_number": chapter.chapter_number,
+                "chapter_title": chapter.chapter_title,
+                "topics_count": num_topics,
+                "boundary_rules": boundary_rules,
+                "sub_topics": [{"topic_number": t.topic_number, "name": t.name, "rule": t.decision_trace} for t in chapter.topics]
+            },
+            f"Chapter {chapter.chapter_number} ('{chapter.chapter_title}') partitioned into {num_topics} sub-topics. Boundary rules: {'; '.join(dict.fromkeys(boundary_rules))}",
+            commit=False,
+        )
+        step_ctr += 1
 
     # Existing data preservation:
     # Do not delete approved content. If chapter already generated with old split, keep as-is until parent re-runs.
@@ -474,7 +346,7 @@ async def run_textbook_chunking_agent(
             # Snapshot exact topic fragments in existing JSON; approved source links stay untouched.
             await log_agent_step(db, run_id, top_id, "chunking_agent", step_ctr, "topic_source",
                                  {"pages": topic_item.source_pages, "text": topic_item.text,
-                                  "word_count": topic_item.word_count}, topic_item.decision_trace)
+                                  "word_count": topic_item.word_count}, topic_item.decision_trace, commit=False)
 
             created_topics.append({
                 "id": top_id,
@@ -494,8 +366,6 @@ async def run_textbook_chunking_agent(
                 "flag_reason": flag_reason_val
             })
 
-    await db.commit()
-
     # Link Agent 1 step logs to the first created topic
     if created_topics:
         first_topic_id = created_topics[0]["id"]
@@ -503,10 +373,11 @@ async def run_textbook_chunking_agent(
             UPDATE agent_steps SET topic_id = ?
             WHERE run_id = ? AND topic_id IS NULL
         """, (first_topic_id, run_id))
-        await db.commit()
+    await db.commit()
 
     return {
         "textbook_id": textbook_id,
+        "outline_method": method,
         "title": textbook_title,
         "subject_tag": hierarchy_result.subject_tag,
         "chapters": [c.model_dump() for c in hierarchy_result.chapters],

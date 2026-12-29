@@ -1,10 +1,20 @@
 import io
 import uuid
+from pathlib import Path
 import pytest
 from httpx import AsyncClient, ASGITransport
 from pypdf import PdfReader, PdfWriter
 from app.main import app
-from app.db import init_db
+from app.db import get_db, init_db, using_postgres
+from app.config import settings
+
+
+@pytest.mark.asyncio
+async def test_render_requires_durable_database(monkeypatch):
+    monkeypatch.setattr(settings, "ENVIRONMENT", "production")
+    monkeypatch.setattr(settings, "DATABASE_URL", "")
+    with pytest.raises(RuntimeError, match="DATABASE_URL"):
+        await init_db()
 
 @pytest.fixture(autouse=True)
 async def setup_db():
@@ -133,8 +143,27 @@ async def test_upload_and_hierarchical_chunking_success():
         assert "topic_number" in first_topic
         assert first_topic["start_page"] <= first_topic["end_page"]
 
-        # Verify listing topics for this textbook
+        # Repeat startup and use a fresh connection to verify the stored original.
         textbook_id = data["textbook_id"]
+        await init_db()
+        db = await get_db()
+        try:
+            if using_postgres():
+                cursor = await db.execute(
+                    "SELECT content FROM textbook_files WHERE textbook_id = ?", (textbook_id,)
+                )
+                original = (await cursor.fetchone())["content"]
+            else:
+                cursor = await db.execute(
+                    "SELECT storage_path FROM textbooks WHERE id = ?", (textbook_id,)
+                )
+                path = Path(settings.STORAGE_LOCAL_DIR) / (await cursor.fetchone())["storage_path"]
+                original = path.read_bytes()
+            assert original == pdf_bytes
+        finally:
+            await db.close()
+
+        # Verify listing topics for this textbook
         res_books = await client.get("/textbooks", headers=headers)
         assert res_books.status_code == 200
         uploaded_book = next(book for book in res_books.json() if book["id"] == textbook_id)

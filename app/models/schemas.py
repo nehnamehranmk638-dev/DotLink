@@ -107,6 +107,7 @@ class SubTopicChunk(BaseModel):
     word_count: int = 0
     source_pages: List[Dict[str, Any]] = Field(default_factory=list)
     decision_trace: str = ""
+    numbered_section: bool = Field(default=False, exclude=True)
 
     @model_validator(mode="after")
     def validate_page_order(self):

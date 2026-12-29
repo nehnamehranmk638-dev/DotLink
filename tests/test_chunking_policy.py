@@ -11,7 +11,7 @@ from app.agents.validators import (
     validate_question_with_retry_and_flag
 )
 from app.agents.lesson_revision_agent import build_deterministic_lesson
-from app.agents.chunking_agent import run_textbook_chunking_agent
+from app.agents.chunking_agent import extract_curriculum_structure, run_textbook_chunking_agent
 from app.db import init_db, get_db
 
 @pytest.fixture(autouse=True)
@@ -43,6 +43,48 @@ def test_four_page_chapter_becomes_one_topic():
     assert t["decision_trace"] == "Chapter is short, kept as one topic"
     assert "Shapes and Space" in t["name"]
     assert t["word_count"] == total_words
+
+
+def test_short_numbered_sections_override_length_and_keep_shared_pages_isolated():
+    pages = [
+        {"page_number": 1, "text": "Contents\nChapter 1: Numbers\n1.1 Place Value\n1.2 Ordering"},
+        {"page_number": 2, "text": "Maths | Grade 4\n2\nBack to Contents\nChapter 1: Numbers\nRead and compare.\n1.1 Place Value\nTens have ten ones.\nWorked example\nThere are two tens in 20."},
+        {"page_number": 3, "text": "Maths | Grade 4\n3\nBack to Contents\nTry it yourself\nWrite 20 in words.\n1.2 Ordering\nCompare the digits.\n1.5 kg of apples\nKey Points\nStart from the left."},
+        {"page_number": 4, "text": "Maths | Grade 4\n4\nBack to Contents\n1.3 Rounding\nUse the next digit to round."},
+        {"page_number": 5, "text": "Chapter 2: Shapes\nDraw two circles."},
+        {"page_number": 6, "text": "Maths | Grade 4\n6\nBack to Contents\nAnswer Key\nThe answer is 20."},
+    ]
+    numbers, shapes = extract_curriculum_structure(pages, "Maths", "Maths").chapters
+    assert [(t.name, t.start_page, t.end_page) for t in numbers.topics] == [
+        ("Place Value", 2, 3), ("Ordering", 3, 3), ("Rounding", 4, 4)
+    ]
+    first, second, third = numbers.topics
+    assert "Read and compare" in first.text and "Write 20" in first.text
+    assert "Ordering" not in first.text and "Write 20" not in second.text
+    assert "1.5 kg" in second.text and "Key Points" in second.text
+    assert "Back to Contents" not in third.text
+    assert shapes.end_page == 5 and len(shapes.topics) == 1
+    assert "Answer Key" not in shapes.topics[0].text
+
+
+def test_meaningful_unnumbered_sections_and_repeated_heading():
+    pages = [
+        {"page_number": 1, "text": "Chapter 1: Water\nWater Sources\n" + "Rain fills ponds and rivers. " * 6},
+        {"page_number": 2, "text": "Water Sources\n" + "Wells draw water from underground. " * 6},
+        {"page_number": 3, "text": "Saving Water\n" + "Turn off taps after washing. " * 6},
+    ]
+    topics = split_sections(pages, "Water")
+    assert [t["name"] for t in topics] == ["Water Sources", "Saving Water"]
+    assert "Wells" in topics[0]["text"]
+
+
+def test_dense_single_page_uses_sentence_boundaries():
+    sentence = "Each wheel turns around a central axle."
+    pages = [{"page_number": 1, "text": (sentence + " ") * 400}]
+    topics = split_sections(pages, "Wheels")
+    assert len(topics) > 1
+    assert all(t["word_count"] <= settings.TOPIC_MAX_WORDS for t in topics)
+    assert sum(t["text"].count(sentence) for t in topics) == 400
 
 # -----------------------------------------------------------------------------
 # 2. A 30-page chapter becomes topics of ~1200 words each (none broken in headings/examples)
@@ -346,7 +388,6 @@ def test_short_chapter_with_multiple_pedagogical_activities_splits_into_subtopic
 # 9. Bug 2: (c) Simulated full textbook with 10+ chapters produces 10+ separate chapter entries
 # -----------------------------------------------------------------------------
 def test_simulated_full_textbook_ten_plus_chapters_produces_separate_chapters():
-    from app.agents.chunking_agent import extract_curriculum_structure
     pages = []
     chapter_names = [
         "Real Numbers", "Polynomials", "Linear Equations", "Quadratic Equations",

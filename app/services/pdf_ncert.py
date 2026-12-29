@@ -1,6 +1,7 @@
-import os
 import re
 import asyncio
+import base64
+import threading
 import io
 import json
 import uuid
@@ -9,6 +10,8 @@ from typing import Dict, Any, List, Optional, Tuple, Set
 import httpx
 from pypdf import PdfReader, PdfWriter
 from app.config import settings
+from app.postgres import PostgresDatabase
+from app.services.llm import llm_service
 
 CATALOG_PATH = Path(__file__).resolve().parent.parent.parent / "data" / "ncert_catalog.json"
 
@@ -42,9 +45,43 @@ def extract_pdf_pages(pdf_bytes: bytes) -> List[Dict[str, Any]]:
         cleaned = "\n".join(line.strip() for line in text.splitlines())
         pages.append({
             "page_number": page_num,
-            "text": cleaned
+            "text": cleaned,
+            "needs_ocr": len(cleaned.strip()) < 35 and bool(page.images.keys()),
         })
     return pages
+
+
+# PDFium calls must be serialized, including across concurrent upload worker threads.
+_render_lock = threading.Lock()
+
+
+def _scan_image(pdf_bytes, index):
+    import pypdfium2 as pdfium
+
+    with _render_lock, pdfium.PdfDocument(pdf_bytes) as document:
+        page = document[index]
+        scale = 1800 / max(page.get_size())
+        bitmap = page.render(scale=scale)
+        output = io.BytesIO()
+        bitmap.to_pil().convert("RGB").save(output, format="JPEG", quality=90)
+        return base64.b64encode(output.getvalue()).decode("ascii")
+
+
+async def read_scanned_pages(pdf_bytes, pages):
+    """Use vision only on pages with images and very little extractable text."""
+    for page in pages:
+        if not page.pop("needs_ocr", False):
+            continue
+        number = page["page_number"]
+        try:
+            if not (settings.GROQ_API_KEY or settings.GEMINI_API_KEY):
+                raise ValueError("Missing vision provider")
+            image = await asyncio.to_thread(_scan_image, pdf_bytes, number - 1)
+            text = await llm_service.transcribe_page(image)
+        except Exception as error:
+            raise ValueError(f"Could not read scanned page {number}. Retry or upload a searchable PDF.") from error
+        if text and text != "[BLANK]":
+            page["text"] = text
 
 def _page_text(p: Any) -> str:
     """Safely extracts text string from dict, sqlite3.Row, or object."""
@@ -63,37 +100,11 @@ def validate_selectable_text(pages: List[Dict[str, Any]]) -> None:
     if total_chars < 50:
         raise ValueError("no_selectable_text: The uploaded PDF does not contain selectable text (may be scanned images). Please upload a digital textbook PDF with selectable text.")
 
-async def store_pdf_file(parent_id: str, filename: str, pdf_bytes: bytes) -> str:
-    """Stores PDF locally and attempts Supabase Private Storage upload."""
-    safe_name = os.path.basename(filename) if filename else f"{uuid.uuid4().hex[:8]}.pdf"
-    if not safe_name.lower().endswith(".pdf"):
-        safe_name = f"{safe_name}.pdf"
+def _store_local_pdf(storage_path, pdf_bytes):
+    destination = Path(settings.STORAGE_LOCAL_DIR) / storage_path
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    destination.write_bytes(pdf_bytes)
 
-    # Local fallback directory
-    parent_dir = os.path.join(settings.STORAGE_LOCAL_DIR, parent_id)
-    os.makedirs(parent_dir, exist_ok=True)
-    local_path = os.path.join(parent_dir, safe_name)
-    with open(local_path, "wb") as f:
-        f.write(pdf_bytes)
-
-    storage_path = f"{parent_id}/{safe_name}"
-
-    # Supabase Private Storage upload (bucket: 'textbooks')
-    if settings.SUPABASE_URL and settings.SUPABASE_SERVICE_KEY:
-        try:
-            base_url = settings.SUPABASE_URL.rstrip('/')
-            storage_endpoint = f"{base_url}/storage/v1/object/textbooks/{storage_path}"
-            headers = {
-                "Authorization": f"Bearer {settings.SUPABASE_SERVICE_KEY}",
-                "Content-Type": "application/pdf",
-                "x-upsert": "true"
-            }
-            async with httpx.AsyncClient(timeout=30.0) as client:
-                await client.post(storage_endpoint, headers=headers, content=pdf_bytes)
-        except Exception:
-            pass  # Seamless fallback to local storage
-
-    return storage_path
 
 def find_running_headers_and_footers(pages) -> Set[str]:
     """
@@ -284,29 +295,37 @@ async def ingest_uploaded_textbook(
     3. Stores PDF in Supabase/local storage
     4. Registers textbook and source_pages in database
     """
-    pages = pre_extracted_pages if pre_extracted_pages is not None else await asyncio.to_thread(extract_pdf_pages, pdf_bytes)
+    if pre_extracted_pages is None:
+        pages = await asyncio.to_thread(extract_pdf_pages, pdf_bytes)
+        await read_scanned_pages(pdf_bytes, pages)
+    else:
+        pages = pre_extracted_pages
     validate_selectable_text(pages)
-    page_count = len(pages)
-
-    storage_path = await store_pdf_file(parent_id, filename, pdf_bytes)
-
-    textbook_id = str(uuid.uuid4())
     ncert_code = f"upload_{grade}_{subject_tag.lower()}_{uuid.uuid4().hex[:6]}"
+    return await _save_textbook(db, parent_id, grade, subject_tag, title, ncert_code, pdf_bytes, pages)
 
-    # Insert textbooks row
+
+async def _save_textbook(db, parent_id, grade, subject_tag, title, ncert_code, pdf_bytes, pages):
+    textbook_id = str(uuid.uuid4())
+    storage_path = f"{parent_id}/{textbook_id}.pdf"
+    page_count = len(pages)
     await db.execute("""
         INSERT INTO textbooks (id, parent_id, grade, subject_tag, title, ncert_code, storage_path, page_count)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
     """, (textbook_id, parent_id, grade, subject_tag, title, ncert_code, storage_path, page_count))
 
-    # Batch inserts avoid one async round-trip per PDF page.
+    if isinstance(db, PostgresDatabase):
+        await db.execute("INSERT INTO textbook_files (textbook_id, content) VALUES (?, ?)", (textbook_id, pdf_bytes))
+    else:
+        await asyncio.to_thread(_store_local_pdf, storage_path, pdf_bytes)
+
     await db.executemany("""
         INSERT INTO source_pages (id, textbook_id, topic_id, page_number, text)
         VALUES (?, ?, NULL, ?, ?)
     """, [(str(uuid.uuid4()), textbook_id, p["page_number"], p["text"]) for p in pages])
-
     await db.commit()
     return textbook_id, page_count, pages
+
 
 async def download_ncert_pdf(url: str) -> bytes:
     """Downloads PDF from NCERT URL. Raises ValueError if URL is placeholder."""
@@ -329,26 +348,6 @@ async def ingest_pdf_content(
     """
     Saves PDF file, extracts text to source_pages, and records textbooks row.
     """
-    textbook_id = str(uuid.uuid4())
-    os.makedirs(settings.STORAGE_LOCAL_DIR, exist_ok=True)
-    storage_path = os.path.join(settings.STORAGE_LOCAL_DIR, f"{textbook_id}.pdf")
-    
-    with open(storage_path, "wb") as f:
-        f.write(pdf_bytes)
-
     pages = await asyncio.to_thread(extract_pdf_pages, pdf_bytes)
-    page_count = len(pages)
-
-    # Insert textbooks row
-    await db.execute("""
-        INSERT INTO textbooks (id, parent_id, grade, subject_tag, title, ncert_code, storage_path, page_count)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-    """, (textbook_id, parent_id, grade, subject_tag, title, ncert_code, storage_path, page_count))
-
-    await db.executemany("""
-        INSERT INTO source_pages (id, textbook_id, topic_id, page_number, text)
-        VALUES (?, ?, NULL, ?, ?)
-    """, [(str(uuid.uuid4()), textbook_id, p["page_number"], p["text"]) for p in pages])
-
-    await db.commit()
-    return textbook_id, page_count, pages
+    await read_scanned_pages(pdf_bytes, pages)
+    return await _save_textbook(db, parent_id, grade, subject_tag, title, ncert_code, pdf_bytes, pages)

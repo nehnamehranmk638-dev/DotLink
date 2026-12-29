@@ -3,7 +3,7 @@ import uuid
 import time
 from typing import Dict, Any, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
-from app.db import get_db
+from app.db import get_db, lock_for_update
 from app.deps import get_current_parent
 from app.models.schemas import AdaptiveInteractRequest, AdaptiveInteractResponse
 from app.services.remediation import build_remediation
@@ -99,7 +99,7 @@ async def adaptive_interact(
 
             # The server derives the second unsuccessful attempt from persisted history.
             # Engagement refreshers cannot pre-empt the first-answer hint/retry.
-            await db.execute("BEGIN IMMEDIATE")
+            await lock_for_update(db, "SELECT id FROM sessions WHERE id = ?", (req.session_id,))
             history_cursor = await db.execute("""
                 SELECT COUNT(*) as count,
                        COALESCE(SUM(CASE WHEN is_correct = 0 THEN 1 ELSE 0 END), 0) as misses,

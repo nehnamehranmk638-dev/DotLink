@@ -1,14 +1,24 @@
 import os
-import json
-import uuid
-import datetime
-from typing import Dict, Any, List, Optional
+import asyncio
 import aiosqlite
 from app.config import settings
+from app import postgres
 
 DB_FILE = os.path.join(settings.BASE_DIR, "dotlink.db")
 
+def using_postgres():
+    if settings.DATABASE_URL:
+        return True
+    deployed = os.getenv("RENDER") == "true" and settings.ENVIRONMENT != "test"
+    if settings.ENVIRONMENT.lower() == "production" or deployed:
+        raise RuntimeError("DATABASE_URL is required on Render. Set the Supabase session pooler URI.")
+    return False
+
+
 async def get_db():
+    if using_postgres():
+        connection = await asyncio.to_thread(postgres.connect, settings.DATABASE_URL)
+        return postgres.PostgresDatabase(connection)
     db = await aiosqlite.connect(DB_FILE, timeout=30.0)
     db.row_factory = aiosqlite.Row
     await db.execute("PRAGMA journal_mode = WAL;")
@@ -16,7 +26,18 @@ async def get_db():
     await db.execute("PRAGMA foreign_keys = ON;")
     return db
 
+
+async def lock_for_update(db, query, params):
+    if isinstance(db, postgres.PostgresDatabase):
+        await db.execute(query + " FOR UPDATE", params)
+    else:
+        await db.execute("BEGIN IMMEDIATE")
+
+
 async def init_db():
+    if using_postgres():
+        await asyncio.to_thread(postgres.initialize, settings.DATABASE_URL)
+        return
     os.makedirs(settings.STORAGE_LOCAL_DIR, exist_ok=True)
     db = await get_db()
     try:

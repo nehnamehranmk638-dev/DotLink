@@ -164,6 +164,19 @@ export const api = {
     return res.json();
   },
 
+  async rebuildTopics(textbookId, currentTopicId) {
+    const query = new URLSearchParams({ current_topic_id: currentTopicId });
+    const res = await fetch(`${API_BASE}/textbooks/${textbookId}/rebuild-topics?${query}`, {
+      method: 'POST',
+      headers: getAuthHeader()
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(formatErrorMessage(err, 'Failed to rebuild topics'));
+    }
+    return res.json();
+  },
+
   async getTopic(topicId) {
     const res = await fetch(`${API_BASE}/topics/${topicId}`, {
       headers: { ...getAuthHeader() }
