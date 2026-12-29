@@ -1,12 +1,24 @@
-let defaultBase = import.meta.env.DEV ? 'http://localhost:8000' : 'https://dotlink-backend.onrender.com';
-let rawApiBase = import.meta.env.VITE_API_URL || defaultBase;
+export const cloudPreview = import.meta.env.DEV && import.meta.env.MODE === 'cloud-preview';
+const liveApi = 'https://dotlink-backend.onrender.com';
+const defaultBase = import.meta.env.DEV ? 'http://localhost:8000' : liveApi;
+let rawApiBase = cloudPreview ? liveApi : (import.meta.env.VITE_API_URL || defaultBase);
 if (rawApiBase && !rawApiBase.startsWith('http://') && !rawApiBase.startsWith('https://')) {
   rawApiBase = `https://${rawApiBase}`;
 }
 const API_BASE = rawApiBase.replace(/\/+$/, '');
+const storage = cloudPreview ? sessionStorage : localStorage;
+
+// In the optional local preview the only POST is the normal parent login.
+function request(path, options = {}) {
+  const method = options.method || 'GET';
+  if (cloudPreview && method !== 'GET' && !(method === 'POST' && path === '/auth/login')) {
+    throw new Error('This preview is view-only. Use the live site to make changes.');
+  }
+  return fetch(API_BASE + path, options);
+}
 
 function getAuthHeader() {
-  const token = localStorage.getItem('dotlink_token');
+  const token = storage.getItem('dotlink_token');
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
@@ -33,7 +45,7 @@ export function formatErrorMessage(err, fallback = 'Operation failed') {
 export const api = {
   // Auth
   async signup(name, email, password, consentGiven) {
-    const res = await fetch(`${API_BASE}/auth/signup`, {
+    const res = await request(`/auth/signup`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ name, email, password, consent_given: consentGiven })
@@ -43,13 +55,13 @@ export const api = {
       throw new Error(formatErrorMessage(err, 'Signup failed'));
     }
     const data = await res.json();
-    localStorage.setItem('dotlink_token', data.access_token);
-    localStorage.setItem('dotlink_user', JSON.stringify(data.user));
+    storage.setItem('dotlink_token', data.access_token);
+    storage.setItem('dotlink_user', JSON.stringify(data.user));
     return data;
   },
 
   async login(email, password) {
-    const res = await fetch(`${API_BASE}/auth/login`, {
+    const res = await request(`/auth/login`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email, password })
@@ -59,34 +71,34 @@ export const api = {
       throw new Error(formatErrorMessage(err, 'Login failed'));
     }
     const data = await res.json();
-    localStorage.setItem('dotlink_token', data.access_token);
-    localStorage.setItem('dotlink_user', JSON.stringify(data.user));
+    storage.setItem('dotlink_token', data.access_token);
+    storage.setItem('dotlink_user', JSON.stringify(data.user));
     return data;
   },
 
   logout() {
-    localStorage.removeItem('dotlink_token');
-    localStorage.removeItem('dotlink_user');
-    localStorage.removeItem('dotlink_active_child');
+    storage.removeItem('dotlink_token');
+    storage.removeItem('dotlink_user');
+    storage.removeItem('dotlink_active_child');
   },
 
   getUser() {
-    const u = localStorage.getItem('dotlink_user');
+    const u = storage.getItem('dotlink_user');
     return u ? JSON.parse(u) : null;
   },
 
   getActiveChild() {
-    const c = localStorage.getItem('dotlink_active_child');
+    const c = storage.getItem('dotlink_active_child');
     return c ? JSON.parse(c) : null;
   },
 
   setActiveChild(child) {
-    localStorage.setItem('dotlink_active_child', JSON.stringify(child));
+    storage.setItem('dotlink_active_child', JSON.stringify(child));
   },
 
   // Children
   async getChildren() {
-    const res = await fetch(`${API_BASE}/children`, {
+    const res = await request(`/children`, {
       headers: { ...getAuthHeader() }
     });
     if (!res.ok) {
@@ -97,7 +109,7 @@ export const api = {
   },
 
   async createChild(childData) {
-    const res = await fetch(`${API_BASE}/children`, {
+    const res = await request(`/children`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
       body: JSON.stringify(childData)
@@ -110,14 +122,14 @@ export const api = {
   },
 
   async getQuizQuestions(sessionId, quizSet) {
-    const response = await fetch(`${API_BASE}/sessions/${sessionId}/quiz-questions?quiz_set=${quizSet}`, { headers: getAuthHeader() });
+    const response = await request(`/sessions/${sessionId}/quiz-questions?quiz_set=${quizSet}`, { headers: getAuthHeader() });
     if (!response.ok) throw new Error('Could not load your quiz. Please try again.');
     return response.json();
   },
 
   // Curriculum & Textbooks
   async uploadAndChunkTextbook(formData) {
-    const res = await fetch(`${API_BASE}/curriculum/upload-textbook`, {
+    const res = await request(`/curriculum/upload-textbook`, {
       method: 'POST',
       headers: { ...getAuthHeader() },
       body: formData
@@ -130,7 +142,7 @@ export const api = {
   },
 
   async fetchAndChunk(formData) {
-    const res = await fetch(`${API_BASE}/ncert/fetch-and-chunk`, {
+    const res = await request(`/ncert/fetch-and-chunk`, {
       method: 'POST',
       headers: { ...getAuthHeader() },
       body: formData
@@ -143,7 +155,7 @@ export const api = {
   },
 
   async getTextbooks() {
-    const res = await fetch(`${API_BASE}/textbooks`, {
+    const res = await request(`/textbooks`, {
       headers: { ...getAuthHeader() }
     });
     if (!res.ok) {
@@ -154,7 +166,7 @@ export const api = {
   },
 
   async getTopics(textbookId) {
-    const res = await fetch(`${API_BASE}/textbooks/${textbookId}/topics`, {
+    const res = await request(`/textbooks/${textbookId}/topics`, {
       headers: { ...getAuthHeader() }
     });
     if (!res.ok) {
@@ -166,7 +178,7 @@ export const api = {
 
   async rebuildTopics(textbookId, currentTopicId) {
     const query = new URLSearchParams({ current_topic_id: currentTopicId });
-    const res = await fetch(`${API_BASE}/textbooks/${textbookId}/rebuild-topics?${query}`, {
+    const res = await request(`/textbooks/${textbookId}/rebuild-topics?${query}`, {
       method: 'POST',
       headers: getAuthHeader()
     });
@@ -178,7 +190,7 @@ export const api = {
   },
 
   async getTopic(topicId) {
-    const res = await fetch(`${API_BASE}/topics/${topicId}`, {
+    const res = await request(`/topics/${topicId}`, {
       headers: { ...getAuthHeader() }
     });
     if (!res.ok) {
@@ -189,7 +201,7 @@ export const api = {
   },
 
   async generateLesson(topicId) {
-    const res = await fetch(`${API_BASE}/topics/${topicId}/generate`, {
+    const res = await request(`/topics/${topicId}/generate`, {
       method: 'POST',
       headers: { ...getAuthHeader() }
     });
@@ -201,7 +213,7 @@ export const api = {
   },
 
   async getAgentSteps(topicId) {
-    const res = await fetch(`${API_BASE}/topics/${topicId}/agent-steps`, {
+    const res = await request(`/topics/${topicId}/agent-steps`, {
       headers: { ...getAuthHeader() }
     });
     if (!res.ok) {
@@ -212,7 +224,7 @@ export const api = {
   },
 
   async getLessonBundle(topicId) {
-    const res = await fetch(`${API_BASE}/topics/${topicId}/lesson-bundle`, {
+    const res = await request(`/topics/${topicId}/lesson-bundle`, {
       headers: { ...getAuthHeader() }
     });
     if (!res.ok) {
@@ -223,7 +235,7 @@ export const api = {
   },
 
   async updateLessonBundle(topicId, patch) {
-    const res = await fetch(`${API_BASE}/topics/${topicId}/lesson-bundle`, {
+    const res = await request(`/topics/${topicId}/lesson-bundle`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
       body: JSON.stringify(patch)
@@ -236,7 +248,7 @@ export const api = {
   },
 
   async getQuestions(topicId) {
-    const res = await fetch(`${API_BASE}/topics/${topicId}/questions`, {
+    const res = await request(`/topics/${topicId}/questions`, {
       headers: { ...getAuthHeader() }
     });
     if (!res.ok) {
@@ -247,7 +259,7 @@ export const api = {
   },
 
   async patchQuestion(questionId, patch) {
-    const res = await fetch(`${API_BASE}/questions/${questionId}`, {
+    const res = await request(`/questions/${questionId}`, {
       method: 'PATCH',
       headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
       body: JSON.stringify(patch)
@@ -260,7 +272,7 @@ export const api = {
   },
 
   async deleteQuestion(questionId) {
-    const res = await fetch(`${API_BASE}/questions/${questionId}`, {
+    const res = await request(`/questions/${questionId}`, {
       method: 'DELETE',
       headers: { ...getAuthHeader() }
     });
@@ -272,7 +284,7 @@ export const api = {
   },
 
   async getSourcePages(topicId) {
-    const res = await fetch(`${API_BASE}/topics/${topicId}/source-pages`, {
+    const res = await request(`/topics/${topicId}/source-pages`, {
       headers: { ...getAuthHeader() }
     });
     if (!res.ok) {
@@ -283,7 +295,7 @@ export const api = {
   },
 
   async approveTopic(topicId) {
-    const res = await fetch(`${API_BASE}/topics/${topicId}/approve`, {
+    const res = await request(`/topics/${topicId}/approve`, {
       method: 'POST',
       headers: { ...getAuthHeader() }
     });
@@ -296,7 +308,7 @@ export const api = {
 
   // Sessions & Live Adaptive Interaction
   async getPlayTopics(childId) {
-    const res = await fetch(`${API_BASE}/play/topics/${childId}`, {
+    const res = await request(`/play/topics/${childId}`, {
       headers: { ...getAuthHeader() }
     });
     if (!res.ok) {
@@ -307,7 +319,7 @@ export const api = {
   },
 
   async startOrResumeSession(childId, topicId) {
-    const res = await fetch(`${API_BASE}/sessions/start-or-resume`, {
+    const res = await request(`/sessions/start-or-resume`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
       body: JSON.stringify({ child_id: childId, topic_id: topicId })
@@ -320,7 +332,7 @@ export const api = {
   },
 
   async getSessionDetails(sessionId) {
-    const res = await fetch(`${API_BASE}/sessions/${sessionId}/details`, { headers: getAuthHeader() });
+    const res = await request(`/sessions/${sessionId}/details`, { headers: getAuthHeader() });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
       throw new Error(formatErrorMessage(err, 'Could not load this lesson'));
@@ -329,7 +341,7 @@ export const api = {
   },
 
   async updateSessionScene(sessionId, sceneIndex) {
-    const res = await fetch(`${API_BASE}/sessions/${sessionId}/update-scene`, {
+    const res = await request(`/sessions/${sessionId}/update-scene`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
       body: JSON.stringify({ scene_index: sceneIndex })
     });
@@ -338,7 +350,7 @@ export const api = {
   },
 
   async pauseSession(sessionId, sceneIndex) {
-    const res = await fetch(`${API_BASE}/sessions/${sessionId}/pause`, {
+    const res = await request(`/sessions/${sessionId}/pause`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
       body: JSON.stringify({ scene_index: sceneIndex })
     });
@@ -347,7 +359,7 @@ export const api = {
   },
 
   async adaptiveInteract(payload) {
-    const res = await fetch(`${API_BASE}/api/adaptive/interact`, {
+    const res = await request(`/api/adaptive/interact`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
       body: JSON.stringify(payload)
@@ -360,7 +372,7 @@ export const api = {
   },
 
   async postIdle(sessionId, payload) {
-    const res = await fetch(`${API_BASE}/api/sessions/${sessionId}/idle`, {
+    const res = await request(`/api/sessions/${sessionId}/idle`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
       body: JSON.stringify(payload)
@@ -369,7 +381,7 @@ export const api = {
   },
 
   async postHeartbeat(sessionId) {
-    const res = await fetch(`${API_BASE}/api/sessions/${sessionId}/heartbeat`, {
+    const res = await request(`/api/sessions/${sessionId}/heartbeat`, {
       method: 'POST',
       headers: { ...getAuthHeader() }
     });
@@ -377,7 +389,7 @@ export const api = {
   },
 
   async submitQuiz(sessionId, payload) {
-    const res = await fetch(`${API_BASE}/api/sessions/${sessionId}/quiz-submit`, {
+    const res = await request(`/api/sessions/${sessionId}/quiz-submit`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
       body: JSON.stringify(payload)
@@ -390,7 +402,7 @@ export const api = {
   },
 
   async getAnalytics(childId) {
-    const res = await fetch(`${API_BASE}/api/analytics/${childId}`, {
+    const res = await request(`/api/analytics/${childId}`, {
       headers: { ...getAuthHeader() }
     });
     if (!res.ok) {
@@ -401,7 +413,7 @@ export const api = {
   },
 
   getLiveStreamUrl(childId) {
-    const token = localStorage.getItem('dotlink_token') || '';
+    const token = storage.getItem('dotlink_token') || '';
     return `${API_BASE}/api/live/${childId}?token=${encodeURIComponent(token)}`;
   }
 };

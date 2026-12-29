@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { MemoryRouter } from 'react-router-dom';
 import Curriculum from './Curriculum';
 import { api } from '../../api';
@@ -29,6 +29,91 @@ beforeEach(() => {
 });
 afterEach(() => { cleanup(); vi.restoreAllMocks(); });
 
+async function chooseShapes() {
+  fireEvent.click(await screen.findByRole('button', { name: /^Maths .*book/ }));
+  fireEvent.click(screen.getByRole('button', { name: /My Shapes/ }));
+}
+
+describe('Subject folders', () => {
+  it('shows only uploaded subjects and loads chapters only after the parent picks a book', async () => {
+    api.getTextbooks.mockResolvedValue([
+      book,
+      { ...book, id: 'book-2', title: 'Fractions', grade: 5, subject_tag: '  MATHS ' },
+      { ...book, id: 'book-3', title: 'Poems', subject_tag: 'English' },
+      { ...book, id: 'book-4', title: 'Rhythm', subject_tag: 'Music Theory' }
+    ]);
+    render(<MemoryRouter><Curriculum /></MemoryRouter>);
+    const maths = await screen.findByRole('button', { name: 'Maths 2 books' });
+    expect(screen.queryByText(/Hindi/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/My Shapes/)).not.toBeInTheDocument();
+    expect(maths).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(maths);
+    expect(screen.getByRole('button', { name: /My Shapes.*Grade 4/ })).toBeInTheDocument();
+    expect(screen.queryByText(/Poems/)).not.toBeInTheDocument();
+    expect(api.getTopics).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('button', { name: /Fractions.*Grade 5/ }));
+    expect(await screen.findByText(/Recognising shapes/)).toBeInTheDocument();
+    expect(api.getTopics).toHaveBeenCalledWith('book-2');
+    fireEvent.click(screen.getByRole('button', { name: 'English 1 book' }));
+    expect(screen.queryByText(/Recognising shapes/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Fractions/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Poems/)).toBeInTheDocument();
+    const music = screen.getByRole('button', { name: 'Music Theory 1 book' });
+    fireEvent.click(music);
+    expect(screen.getByText(/Rhythm/)).toBeInTheDocument();
+    fireEvent.click(music);
+    expect(screen.queryByText(/Rhythm/)).not.toBeInTheDocument();
+  });
+
+  it('ignores a late response from the previous folder', async () => {
+    api.getTextbooks.mockResolvedValue([book, { ...book, id: 'eng', title: 'Poems', subject_tag: 'English' }]);
+    let resolveFirst;
+    api.getTopics.mockReturnValueOnce(new Promise(resolve => { resolveFirst = resolve; }))
+      .mockResolvedValueOnce([{ ...topic, name: 'Rhyme' }]);
+    render(<MemoryRouter><Curriculum /></MemoryRouter>);
+    await chooseShapes();
+    fireEvent.click(screen.getByRole('button', { name: 'English 1 book' }));
+    fireEvent.click(screen.getByRole('button', { name: /Poems/ }));
+    expect(await screen.findByText(/Rhyme/)).toBeInTheDocument();
+    await act(async () => resolveFirst([topic]));
+    expect(screen.queryByText(/Recognising shapes/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Rhyme/)).toBeInTheDocument();
+  });
+
+  it('retries chapters inside the selected folder without losing the book list', async () => {
+    api.getTextbooks.mockResolvedValue([book]);
+    api.getTopics.mockRejectedValueOnce(new Error('Offline'));
+    render(<MemoryRouter><Curriculum /></MemoryRouter>);
+    await chooseShapes();
+    expect(await screen.findByRole('alert')).toHaveTextContent('Offline');
+    expect(screen.queryByText(/No topics found/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Retry chapters' }));
+    expect(await screen.findByText(/Recognising shapes/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Maths 1 book' })).toHaveAttribute('aria-expanded', 'true');
+    expect(api.getTextbooks).toHaveBeenCalledTimes(1);
+  });
+
+  it('adds the custom subject from the upload without creating any suggested folders', async () => {
+    api.uploadAndChunkTextbook.mockResolvedValue({
+      textbook_id: 'new', title: 'Our Solar System', subject_tag: 'Astronomy', topics: [topic]
+    });
+    render(<MemoryRouter><Curriculum /></MemoryRouter>);
+    await waitFor(() => expect(api.getTextbooks).toHaveBeenCalledTimes(1));
+    expect(screen.queryByRole('group', { name: 'Subject folders' })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Textbook PDF'), {
+      target: { files: [new File(['test pdf'], 'planets.pdf', { type: 'application/pdf' })] }
+    });
+    fireEvent.change(await screen.findByPlaceholderText('Type or pick a tag...'), { target: { value: 'Astronomy' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }));
+    const astronomy = await screen.findByRole('button', { name: 'Astronomy 1 book' });
+    expect(api.uploadAndChunkTextbook.mock.calls[0][0].get('subject_tag')).toBe('Astronomy');
+    expect(screen.queryByText('Maths')).not.toBeInTheDocument();
+    expect(screen.queryByText(/Our Solar System/)).not.toBeInTheDocument();
+    fireEvent.click(astronomy);
+    expect(screen.getByText(/Our Solar System/)).toBeInTheDocument();
+  });
+});
+
 describe('Curriculum upload results', () => {
   it('rebuilds a saved chapter into independently playable topics', async () => {
     api.getTextbooks.mockResolvedValue([book]);
@@ -41,6 +126,7 @@ describe('Curriculum upload results', () => {
       ]
     });
     render(<MemoryRouter><Curriculum /></MemoryRouter>);
+    await chooseShapes();
     expect(await screen.findByText('Full chapter')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Rebuild topics' }));
     expect(await screen.findByText('Topic 1.1: Circles')).toBeInTheDocument();
@@ -53,6 +139,7 @@ describe('Curriculum upload results', () => {
     api.getTextbooks.mockResolvedValue([book]);
     api.getTopics.mockResolvedValue([{ ...topic, status: 'approved' }]);
     render(<MemoryRouter><Curriculum /></MemoryRouter>);
+    await chooseShapes();
     expect(await screen.findByRole('button', { name: '✓ Generated', exact: true })).toBeInTheDocument();
     expect(screen.getByText('✓ Ready to Play')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Rebuild topics' })).not.toBeInTheDocument();
@@ -68,12 +155,14 @@ describe('Curriculum upload results', () => {
       target: { files: [new File(['test pdf'], 'shapes.pdf', { type: 'application/pdf' })] }
     });
     fireEvent.click(await screen.findByRole('button', { name: 'Done', exact: true }));
+    await chooseShapes();
     expect(await screen.findByText(/Recognising shapes/)).toBeInTheDocument();
     expect(screen.getByRole('heading', { name: /Uploaded Textbooks/ })).toBeInTheDocument();
     expect(api.uploadAndChunkTextbook.mock.calls[0][0].get('file').name).toBe('shapes.pdf');
     await waitFor(() => expect(api.getTopics).toHaveBeenCalledWith(book.id));
     view.unmount();
     render(<MemoryRouter><Curriculum /></MemoryRouter>);
+    await chooseShapes();
     expect(await screen.findByText(/Recognising shapes/)).toBeInTheDocument();
   });
 
@@ -86,6 +175,7 @@ describe('Curriculum upload results', () => {
     });
     fireEvent.click(await screen.findByRole('button', { name: 'Done', exact: true }));
     expect(await screen.findByRole('alert')).toHaveTextContent('Service unavailable');
+    await chooseShapes();
     expect(screen.getByText(/Recognising shapes/)).toBeInTheDocument();
     api.getTextbooks.mockResolvedValue([book]);
     fireEvent.click(screen.getByRole('button', { name: 'Try loading again' }));

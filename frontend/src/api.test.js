@@ -2,6 +2,36 @@ import { afterEach, expect, it, vi } from 'vitest';
 
 afterEach(() => { vi.unstubAllEnvs(); vi.unstubAllGlobals(); vi.resetModules(); });
 
+it('uses live login and textbook reads in the isolated cloud preview, blocking edits before fetch', async () => {
+  vi.stubEnv('MODE', 'cloud-preview');
+  vi.stubEnv('VITE_API_URL', 'http://localhost:8000');
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ access_token: 'preview-only', user: { id: 'parent' } }) })
+    .mockResolvedValue({ ok: true, json: async () => [] });
+  vi.stubGlobal('fetch', fetchMock);
+  const { api, cloudPreview } = await import('./api');
+  expect(cloudPreview).toBe(true);
+  await api.login('test@example.com', 'placeholder');
+  await api.getTextbooks();
+  await api.getTopics('book');
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual([
+    'https://dotlink-backend.onrender.com/auth/login',
+    'https://dotlink-backend.onrender.com/textbooks',
+    'https://dotlink-backend.onrender.com/textbooks/book/topics'
+  ]);
+  expect(fetchMock.mock.calls[1][1].headers.Authorization).toBe('Bearer preview-only');
+  expect(localStorage.getItem('dotlink_token')).toBeNull();
+  expect(sessionStorage.getItem('dotlink_token')).toBe('preview-only');
+  await expect(api.signup('test', 'test@example.com', 'placeholder', true)).rejects.toThrow('view-only');
+  await expect(api.uploadAndChunkTextbook(new FormData())).rejects.toThrow('view-only');
+  await expect(api.rebuildTopics('book', 'topic')).rejects.toThrow('view-only');
+  await expect(api.generateLesson('topic')).rejects.toThrow('view-only');
+  await expect(api.updateSessionScene('session', 1)).rejects.toThrow('view-only');
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  api.logout();
+  expect(sessionStorage.getItem('dotlink_token')).toBeNull();
+});
+
 it('loads child lessons from the configured API and surfaces request errors', async () => {
   vi.stubEnv('VITE_API_URL', 'http://localhost:8001');
   vi.resetModules();

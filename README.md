@@ -130,6 +130,8 @@ npm run dev
 ```
 Open `http://localhost:5173` in your browser.
 
+To inspect the local subject folders with books from your live account, run `npm run preview:cloud` in `frontend` and open `http://localhost:5174/login`. This optional preview uses the deployed DotLink API for login and reads. It keeps the session in the browser tab and blocks edits in the preview client. It uses a regular parent login and does not grant a separate read-only database role. Use `npm run dev` for local development with SQLite.
+
 ### 5. Supabase and Render
 
 Leave `DATABASE_URL` empty for local SQLite development. In the Supabase project, choose **Connect → Session pooler** (port 5432). Use the PostgreSQL URI with the database password URL-encoded. Store it as the backend-only secret `DATABASE_URL` in Render. Keep the same `SUPABASE_JWT_SECRET` across deploys.

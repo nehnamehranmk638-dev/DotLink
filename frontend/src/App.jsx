@@ -14,7 +14,7 @@ import StudentDashboard from './pages/child/StudentDashboard';
 import AnimatedLessonPlayer from './pages/child/AnimatedLessonPlayer';
 import QuizView from './pages/child/QuizView';
 import RemediationDev from './pages/dev/RemediationDev';
-import { api } from './api';
+import { api, cloudPreview } from './api';
 
 function ProtectedRoute({ children }) {
   const user = api.getUser();
@@ -26,6 +26,15 @@ function ProtectedRoute({ children }) {
 
 function NavigationWrapper() {
   const location = useLocation();
+  if (cloudPreview) {
+    return (
+      <Routes>
+        <Route path="/login" element={<Login />} />
+        <Route path="/curriculum" element={<ProtectedRoute><Curriculum /></ProtectedRoute>} />
+        <Route path="*" element={<Navigate to="/curriculum" replace />} />
+      </Routes>
+    );
+  }
   // Hide default navbar on full-screen custom pages (Landing, Choose Chapter, Kids Entry, Parent Hub, Daily Snapshot, Weekly Dashboard, Login, Signup, Curriculum, Dev Remediation)
   const hideNavbarOn = ['/', '/chapters', '/kids-entry', '/dashboard', '/analytics', '/daily-snapshot', '/weekly-journey', '/login', '/signup', '/curriculum', '/dev/remediation'];
   const showNav = !hideNavbarOn.includes(location.pathname);

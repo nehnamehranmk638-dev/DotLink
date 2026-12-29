@@ -1,0 +1,56 @@
+.curriculum-folders {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 200px), 1fr));
+  gap: 12px;
+}
+
+.curriculum-folder {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  align-items: center;
+  gap: 12px;
+  padding: 14px 16px;
+  background: #faf5ff;
+  border: 2px solid #e9d5ff;
+  border-radius: 16px;
+  color: #4a315d;
+  font: inherit;
+  font-weight: 800;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  transition: border-color 0.15s, background-color 0.15s;
+}
+
+.curriculum-folder svg {
+  color: #9660cf;
+}
+
+.curriculum-folder small {
+  display: block;
+  margin-top: 3px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #6b7280;
+}
+
+.curriculum-folder:hover {
+  border-color: #cca9ef;
+}
+
+.curriculum-folder[aria-expanded="true"] {
+  background: #ecfdf5;
+  border-color: #6a9a73;
+  color: #065f46;
+  box-shadow: 0 4px 10px rgba(106, 154, 115, 0.2);
+}
+
+.curriculum-folder[aria-expanded="true"] svg {
+  color: #4f7757;
+}
+
+.curriculum-folder:focus-visible,
+#subject-books button:focus-visible {
+  outline: 3px solid #7c3aed;
+  outline-offset: 3px;
+}

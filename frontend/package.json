@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "preview:cloud": "vite --mode cloud-preview --host localhost --port 5174 --strictPort",
     "build": "vite build",
     "lint": "oxlint",
     "test": "vitest run",

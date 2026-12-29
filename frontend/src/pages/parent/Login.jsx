@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, useLocation } from 'react-router-dom';
 import { animate } from 'animejs';
-import { api } from '../../api';
+import { api, cloudPreview } from '../../api';
 
 export default function Login({ initialSignUp = false }) {
   const navigate = useNavigate();
@@ -10,7 +10,7 @@ export default function Login({ initialSignUp = false }) {
   // Determine mode from prop or query param
   const queryParams = new URLSearchParams(location.search);
   const modeParam = queryParams.get('mode');
-  const [isSignUp, setIsSignUp] = useState(initialSignUp || modeParam === 'signup' || location.pathname === '/signup');
+  const [isSignUp, setIsSignUp] = useState(!cloudPreview && (initialSignUp || modeParam === 'signup' || location.pathname === '/signup'));
 
   // Form fields
   const [email, setEmail] = useState('');
@@ -145,7 +145,7 @@ export default function Login({ initialSignUp = false }) {
       }
 
       // Navigate to Parent Hub
-      navigate('/dashboard');
+      navigate(cloudPreview ? '/curriculum' : '/dashboard');
     } catch (err) {
       setError(err.message || 'Authentication failed. Please check your credentials.');
     } finally {
@@ -229,7 +229,7 @@ export default function Login({ initialSignUp = false }) {
       />
 
       {/* Back to Home Link */}
-      <div style={{ position: 'absolute', top: '20px', left: '24px', zIndex: 30 }}>
+      <div hidden={cloudPreview} style={{ position: 'absolute', top: '20px', left: '24px', zIndex: 30 }}>
         <button
           onClick={() => navigate('/')}
           style={{
@@ -305,7 +305,7 @@ export default function Login({ initialSignUp = false }) {
                       margin: 0
                     }}
                   >
-                    Sign in and follow your little learner’s journey
+                    {cloudPreview ? 'Sign in with your live DotLink account' : 'Sign in and follow your little learner’s journey'}
                   </h1>
                 </div>
 
@@ -439,6 +439,11 @@ export default function Login({ initialSignUp = false }) {
                   </form>
 
                   {/* Footer link to switch to Sign Up */}
+                  {cloudPreview ? (
+                    <p style={{ marginTop: '24px', color: '#4a315d', fontWeight: 700 }}>
+                      View-only preview · Your uploaded textbooks will open after sign-in.
+                    </p>
+                  ) : (
                   <div
                     className="flex flex-col sm:flex-row items-center justify-center text-[16px] font-semibold"
                     style={{ marginTop: '28px', gap: '8px' }}
@@ -465,6 +470,7 @@ export default function Login({ initialSignUp = false }) {
                       Create Account
                     </button>
                   </div>
+                  )}
                 </div>
               </div>
             </div>
