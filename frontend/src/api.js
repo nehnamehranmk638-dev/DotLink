@@ -200,8 +200,9 @@ export const api = {
     return res.json();
   },
 
-  async generateLesson(topicId) {
-    const res = await request(`/topics/${topicId}/generate`, {
+  async generateLesson(topicId, { onlyIfMissing = false } = {}) {
+    const query = onlyIfMissing ? '?only_if_missing=true' : '';
+    const res = await request(`/topics/${topicId}/generate${query}`, {
       method: 'POST',
       headers: { ...getAuthHeader() }
     });

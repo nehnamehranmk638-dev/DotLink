@@ -117,6 +117,7 @@ async def get_child_topics_with_lock_state(child_id: str, db, parent_id: Optiona
                 "start_page": top["start_page"],
                 "end_page": top["end_page"],
                 "grade": top["grade"],
+                "has_lesson": top["id"] in scene_counts,
                 "is_unlocked": is_unlocked,
                 "is_mastered": is_mastered,
                 "has_active_session": bool(active_sess),

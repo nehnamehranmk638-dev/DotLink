@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { api, cloudPreview } from '../../api';
 import { groupBySubject } from '../../utils/subjectFolders';
@@ -19,7 +19,14 @@ function buildChapters(outline, play) {
     const version = live ? live.version || 1 : Math.max(...rows.map(t => t.version || 1));
     const topics = rows.filter(t => (t.version || 1) === version)
       .sort((a, b) => a.topic_number - b.topic_number || a.start_page - b.start_page)
-      .map(t => ({ ...t, lesson: playable.get(t.id) }));
+      .map(t => {
+        const lesson = playable.get(t.id);
+        return {
+          ...t,
+          status: lesson?.status === 'generating' ? 'generating' : t.status,
+          lesson: lesson?.has_lesson === false ? undefined : lesson,
+        };
+      });
     const first = topics[0];
     const title = (first.chapter_title || first.chapter_name || '').replace(/^chapter\s*\d+[:\s-]*/i, '');
     const total = topics.reduce((sum, t) => sum + progressOf(t), 0);
@@ -88,33 +95,73 @@ function topicStatus(topic) {
   return 'Ready';
 }
 
-function TopicProgress({ topic, child }) {
+function TopicProgress({ topic, child, onQueued }) {
   const navigate = useNavigate();
-  const [starting, setStarting] = useState(false);
+  const [phase, setPhase] = useState('idle');
+  const requesting = useRef(false);
   const [error, setError] = useState('');
   const lesson = topic.lesson;
   const seconds = lesson?.focus_seconds || 0;
   const minutes = Math.round(seconds / 60);
   const duration = seconds > 0 && minutes === 0 ? 'Less than a minute' : `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
   const generating = topic.status === 'generating';
-  const canStart = child && lesson?.is_unlocked && !generating && !cloudPreview;
+  const unlocked = lesson?.is_unlocked;
+  const canStart = child && !cloudPreview && (!lesson || unlocked);
+  const preparing = phase === 'requesting' || phase === 'waiting';
   const start = async () => {
-    if (!canStart || starting) return;
-    setStarting(true);
+    if (!canStart || phase !== 'idle' || requesting.current) return;
     setError('');
+    if (generating) return setPhase('waiting');
+    if (lesson) return setPhase('opening');
+    requesting.current = true;
+    setPhase('requesting');
     try {
-      const session = await api.startOrResumeSession(child.id, topic.id);
-      navigate(`/play/session/${session.session_id}`);
+      await api.generateLesson(topic.id, { onlyIfMissing: true });
+      onQueued(topic.id);
+      setPhase('waiting');
     } catch (err) {
-      setError(err.message || 'Could not start this lesson. Please try again.');
-      setStarting(false);
+      setError(err.message || 'Could not prepare this lesson. Please try again.');
+      setPhase('idle');
+    } finally {
+      requesting.current = false;
     }
   };
 
+  // Only the expanded topic remembers the click. Leaving it cancels auto-open
+  // while the book continues to track any background jobs.
+  if (phase === 'waiting' && !generating) {
+    if (unlocked == null) setError('Could not generate the lesson and quiz. Select Start / Continue to retry.');
+    setPhase(unlocked ? 'opening' : 'idle');
+  }
+
+  useEffect(() => {
+    if (phase !== 'waiting') return;
+    const timer = setTimeout(() => {
+      setError('This is taking longer than usual. Select Start / Continue to check again.');
+      setPhase('idle');
+    }, 180000);
+    return () => clearTimeout(timer);
+  }, [phase]);
+
+  useEffect(() => {
+    if (phase !== 'opening') return;
+    let cancelled = false;
+    api.startOrResumeSession(child.id, topic.id).then(session => {
+      if (!cancelled) navigate(`/play/session/${session.session_id}`);
+    }).catch(err => {
+      if (cancelled) return;
+      setError(err.message || 'Could not start this lesson. Please try again.');
+      setPhase('idle');
+    });
+    return () => { cancelled = true; };
+  }, [phase, child, topic.id, navigate]);
+
   let message = topicStatus(topic);
-  if (!child) message = 'Choose a learner in Study Space to start.';
-  else if (generating) message = 'Your lesson is being prepared.';
-  else if (!lesson) message = 'Use Generate Lesson & Quiz in Upload a Lesson to prepare this topic.';
+  if (cloudPreview) message = 'This preview is view-only. Use the live site to start lessons.';
+  else if (!child) message = 'Choose a learner in Study Space to start.';
+  else if (preparing) message = 'Preparing your lesson and quiz. Your lesson will open when ready.';
+  else if (generating) message = 'Your lesson and quiz are being prepared.';
+  else if (!lesson) message = 'Start to generate your lesson and quiz.';
   else if (!lesson.is_unlocked) message = 'Pass the previous lesson’s quiz to unlock this topic.';
   else if (lesson.is_mastered) message = 'Completed! Great job. 🏆';
   else if (!progressOf(topic) && !lesson.has_active_session) message = 'Ready to dive in? 🚀';
@@ -122,10 +169,10 @@ function TopicProgress({ topic, child }) {
   return (
     <section className="pick-detail" aria-label="Topic progress">
       <Progress label="Topic progress" value={progressOf(topic)} />
-      <p>{duration} studied · {message}</p>
+      <p aria-live="polite">{duration} studied · {message}</p>
       {error && <p role="alert">{error}</p>}
-      <button type="button" className="pick-start" disabled={!canStart || starting} onClick={start}>
-        {starting ? 'Opening…' : 'Start / Continue'}
+      <button type="button" className="pick-start" disabled={!canStart || phase !== 'idle'} onClick={start}>
+        {preparing ? 'Preparing…' : phase === 'opening' ? 'Opening…' : 'Start / Continue'}
       </button>
     </section>
   );
@@ -136,15 +183,22 @@ function BookContents({ folder, book, child, path, select }) {
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const chapter = chapters?.find(item => item.number === path.chapter);
+  function watchGeneration(id) {
+    setChapters(current => current.map(ch => ({
+      ...ch,
+      topics: ch.topics.map(t => t.id === id ? { ...t, status: 'generating' } : t),
+    })));
+    setAttempt(value => value + 1);
+  }
   useEffect(() => {
     let cancelled = false;
     let timer;
     async function load() {
       try {
-        const [outline, play] = await Promise.all([
-          api.getTopics(book.id),
-          child ? api.getPlayTopics(child.id) : {},
-        ]);
+        const outline = await api.getTopics(book.id);
+        if (cancelled) return;
+        // Fetch locks after the outline so a newly completed job is visible.
+        const play = child ? await api.getPlayTopics(child.id) : {};
         if (cancelled) return;
         const result = buildChapters(outline, play);
         setChapters(result);
@@ -199,7 +253,7 @@ function BookContents({ folder, book, child, path, select }) {
                   {!expanded && <strong>{progressOf(topic)}%</strong>}
                   <span aria-hidden="true">{expanded ? '−' : '+'}</span>
                 </button>
-                {expanded && <TopicProgress topic={topic} child={child} />}
+                {expanded && <TopicProgress topic={topic} child={child} onQueued={watchGeneration} />}
               </div>
             );
           })}

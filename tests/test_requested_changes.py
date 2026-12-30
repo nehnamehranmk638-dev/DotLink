@@ -218,6 +218,40 @@ def test_math_equivalent_options_and_missing_evidence_rejected():
 
 
 @pytest.mark.asyncio
+async def test_picker_prepares_once_retries_quiz_failure_and_starts_session(monkeypatch):
+    from app.routers import curriculum
+
+    pages = [{'page_number': 1, 'text': 'Chapter 1: Shapes\nTriangles have three sides. Squares have four equal sides. Circles have no corners.'}]
+    db, parent_id, child_id, book_id = await seed(pages, 'Shapes')
+    try:
+        result = await run_textbook_chunking_agent(book_id, 4, 'Maths', db)
+        topic_id = result['topics'][0]['id']
+        url = f'/topics/{topic_id}/generate?only_if_missing=true'
+        async with AsyncClient(transport=ASGITransport(app=app), base_url='http://test') as client:
+            client.headers['Authorization'] = 'Bearer ' + create_access_token({'sub': parent_id})
+            with monkeypatch.context() as patch:
+                patch.setattr(curriculum, 'run_quiz_agent', AsyncMock(side_effect=RuntimeError('quiz failed')))
+                assert (await client.post(url)).status_code == 200
+                assert (await client.get(f'/topics/{topic_id}')).json()['status'] == 'chunked'
+                assert (await client.get(f'/play/topics/{child_id}')).json()['topics'] == []
+
+            assert (await client.post(url)).json()['status'] == 'generating'
+            live = (await client.get(f'/play/topics/{child_id}')).json()['topics']
+            assert live[0]['id'] == topic_id and live[0]['has_lesson'] and live[0]['is_unlocked']
+            questions = await db.execute('SELECT question_type FROM questions WHERE topic_id = ?', (topic_id,))
+            assert {q['question_type'] for q in await questions.fetchall()} >= {'quiz_a', 'quiz_b'}
+
+            # A second tab may still show the old, unprepared outline.
+            assert (await client.post(url)).json()['status'] == 'ready'
+            outline = (await client.get(f'/textbooks/{book_id}/topics')).json()
+            assert [t['id'] for t in outline] == [topic_id]
+            session = await client.post('/sessions/start-or-resume', json={'child_id': child_id, 'topic_id': topic_id})
+            assert session.status_code == 200 and session.json()['session_id']
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
 async def test_parent_regeneration_preserves_approved_bundle_and_questions():
     from app.agents.quiz_agent import run_quiz_agent
     from app.deps import get_current_parent

@@ -26,10 +26,20 @@ it('uses live login and textbook reads in the isolated cloud preview, blocking e
   await expect(api.uploadAndChunkTextbook(new FormData())).rejects.toThrow('view-only');
   await expect(api.rebuildTopics('book', 'topic')).rejects.toThrow('view-only');
   await expect(api.generateLesson('topic')).rejects.toThrow('view-only');
+  await expect(api.generateLesson('topic', { onlyIfMissing: true })).rejects.toThrow('view-only');
   await expect(api.updateSessionScene('session', 1)).rejects.toThrow('view-only');
   expect(fetchMock).toHaveBeenCalledTimes(3);
   api.logout();
   expect(sessionStorage.getItem('dotlink_token')).toBeNull();
+});
+
+it('requests generation only when missing for the picker and keeps explicit regeneration separate', async () => {
+  const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+  vi.stubGlobal('fetch', fetchMock);
+  const { api } = await import('./api');
+  await api.generateLesson('topic', { onlyIfMissing: true });
+  await api.generateLesson('topic');
+  expect(fetchMock.mock.calls.map(([url]) => new URL(url).search)).toEqual(['?only_if_missing=true', '']);
 });
 
 it('loads child lessons from the configured API and surfaces request errors', async () => {

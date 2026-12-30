@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { api } from '../../api';
 import ChapterPicker from './ChapterPicker';
@@ -10,6 +10,7 @@ const maths = { id: 'maths-book-id', title: 'Maths Magic', subject_tag: 'Maths',
 const topic = { chapter_number: 1, chapter_title: 'Big Numbers', topic_number: 1, name: 'Reading numbers',
   id: 'first-id', status: 'approved', version: 1 };
 const second = { ...topic, topic_number: 2, name: 'Place value', id: 'second-id' };
+const adding = { ...topic, id: 'fourth', name: 'Adding', chapter_number: 2, chapter_title: 'Addition', status: 'chunked' };
 
 beforeEach(() => {
   vi.spyOn(api, 'getActiveChild').mockReturnValue(learner);
@@ -20,16 +21,17 @@ beforeEach(() => {
   ]);
   vi.spyOn(api, 'getTopics').mockResolvedValue([
     second, topic, { ...topic, id: 'third', name: 'Rounding', topic_number: 3, status: 'chunked' },
-    { ...topic, id: 'fourth', name: 'Adding', chapter_number: 2, chapter_title: 'Addition', status: 'chunked' },
+    adding,
   ]);
   vi.spyOn(api, 'getPlayTopics').mockResolvedValue({ topics: [
     { ...topic, is_mastered: true, is_unlocked: true },
     { ...second, is_unlocked: true, study_progress: 50, focus_seconds: 180, has_active_session: true },
   ] });
   vi.spyOn(api, 'startOrResumeSession').mockResolvedValue({ session_id: 'saved-session' });
+  vi.spyOn(api, 'generateLesson').mockResolvedValue({ status: 'generating' });
 });
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); });
 
 function renderPicker() {
   render(<MemoryRouter initialEntries={['/chapters']}><Routes>
@@ -65,8 +67,9 @@ it('uses only uploaded subject covers, then plain book, chapter and topic lists'
   expect(screen.queryByText('Place value')).not.toBeInTheDocument();
   await choose(/Addition/);
   await choose(/Adding/);
-  expect(screen.getByRole('button', { name: 'Start / Continue' })).toBeDisabled();
-  expect(screen.getByText(/Generate Lesson & Quiz/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Start / Continue' })).toBeEnabled();
+  expect(screen.getByText(/generate your lesson and quiz/)).toBeInTheDocument();
+  expect(api.generateLesson).not.toHaveBeenCalled();
   await choose('All subjects');
   await choose('Space Science');
   expect(screen.getByText('Planets')).toBeInTheDocument();
@@ -83,6 +86,81 @@ it('resumes exactly the selected topic and displays that learner’s progress wi
   await choose('Start / Continue');
   expect(await screen.findByText('Lesson resumed')).toBeInTheDocument();
   expect(api.startOrResumeSession).toHaveBeenCalledWith(learner.id, second.id);
+  expect(api.generateLesson).not.toHaveBeenCalled();
+});
+
+async function openAdding() {
+  await openBook();
+  await choose(/Addition/);
+  await choose(/Adding/);
+}
+
+function finishAdding(unlocked = true) {
+  const ready = { ...adding, status: 'approved', is_unlocked: unlocked };
+  api.getTopics.mockResolvedValue([ready]);
+  api.getPlayTopics.mockResolvedValue({ topics: [ready] });
+}
+
+it('prepares a missing lesson and quiz once and opens the session only after generation finishes', async () => {
+  await openAdding();
+  api.getTopics.mockResolvedValue([{ ...adding, status: 'generating' }]);
+  vi.useFakeTimers();
+  const start = screen.getByRole('button', { name: 'Start / Continue' });
+  await act(async () => { fireEvent.click(start); fireEvent.click(start); });
+  expect(api.generateLesson).toHaveBeenCalledExactlyOnceWith(adding.id, { onlyIfMissing: true });
+  expect(start).toBeDisabled();
+  expect(screen.getByText(/Preparing your lesson and quiz/)).toBeInTheDocument();
+  expect(api.startOrResumeSession).not.toHaveBeenCalled();
+  finishAdding();
+  await act(() => vi.advanceTimersByTimeAsync(5000));
+  expect(api.startOrResumeSession).toHaveBeenCalledExactlyOnceWith(learner.id, adding.id);
+  expect(screen.getByText('Lesson resumed')).toBeInTheDocument();
+});
+
+it('rechecks quiz locks after generation', async () => {
+  await openAdding();
+  finishAdding(false);
+  await choose('Start / Continue');
+  expect(await screen.findByText(/previous lesson/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Start / Continue' })).toBeDisabled();
+  expect(api.startOrResumeSession).not.toHaveBeenCalled();
+});
+
+it('prepares an approved topic with no lesson and reuses the result if opening fails', async () => {
+  api.getPlayTopics.mockResolvedValue({ topics: [{ ...adding, has_lesson: false, is_unlocked: true }] });
+  api.getTopics.mockResolvedValue([{ ...adding, status: 'approved' }]);
+  api.startOrResumeSession.mockRejectedValueOnce(new Error('Could not open session'));
+  await openAdding();
+  finishAdding();
+  await choose('Start / Continue');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Could not open session');
+  await choose('Start / Continue');
+  expect(await screen.findByText('Lesson resumed')).toBeInTheDocument();
+  expect(api.generateLesson).toHaveBeenCalledTimes(1);
+});
+
+it('allows a retry if generation returns to the unprepared state', async () => {
+  await openAdding();
+  await choose('Start / Continue');
+  expect(await screen.findByRole('alert')).toHaveTextContent(/retry/);
+  expect(api.startOrResumeSession).not.toHaveBeenCalled();
+  finishAdding();
+  await choose('Start / Continue');
+  expect(await screen.findByText('Lesson resumed')).toBeInTheDocument();
+});
+
+it('joins an existing job without regenerating and stops auto-opening when the topic is closed', async () => {
+  api.getTopics.mockResolvedValue([{ ...adding, status: 'generating' }]);
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  await openAdding();
+  await choose('Start / Continue');
+  expect(screen.getByRole('button', { name: 'Preparing…' })).toBeDisabled();
+  await choose(/Adding/);
+  finishAdding();
+  await act(() => vi.advanceTimersByTimeAsync(5000));
+  expect(screen.getByRole('button', { name: /Ready.*Adding/ })).toBeInTheDocument();
+  expect(api.generateLesson).not.toHaveBeenCalled();
+  expect(api.startOrResumeSession).not.toHaveBeenCalled();
 });
 
 it('shows locked topics and keeps unfinished replacement versions out of the list', async () => {

@@ -39,7 +39,10 @@ async def _generate_lesson_and_quizzes(topic_id: str, previous_status: str):
     """Background task executing Agent 2 and Agent 3 concurrently for minimal latency."""
     db = await get_db()
     run_id = str(uuid.uuid4())
+    new_bundle = False
     try:
+        existing = await db.execute("SELECT id FROM lesson_bundles WHERE topic_id = ?", (topic_id,))
+        new_bundle = await existing.fetchone() is None
         # Independent model calls overlap; the connection serializes short DB writes.
         results = await asyncio.gather(run_lesson_and_revision_agent(topic_id, run_id, db),
                                        run_quiz_agent(topic_id, run_id, db), return_exceptions=True)
@@ -67,8 +70,12 @@ async def _generate_lesson_and_quizzes(topic_id: str, previous_status: str):
     except Exception as e:
         # On failure: restore previous status and log error
         await db.rollback()
+        if new_bundle:
+            # The lesson agent can commit before the quiz fails. A partial first
+            # attempt must not appear playable or block the next prepare request.
+            await db.execute("DELETE FROM lesson_bundles WHERE topic_id = ?", (topic_id,))
         err_msg = f"Generation failed: {str(e)}\n{traceback.format_exc()}"
-        await log_agent_step(db, run_id, topic_id, "generation_runner", 99, "generation_job", {}, err_msg)
+        await log_agent_step(db, run_id, topic_id, "generation_runner", 99, "generation_job", {}, err_msg, commit=False)
         await db.execute("UPDATE topics SET status = ? WHERE id = ?", (previous_status, topic_id))
         await db.commit()
     finally:
@@ -323,15 +330,24 @@ async def get_topic(id: str, parent: dict = Depends(get_current_parent)):
 async def trigger_generation(
     id: str,
     background_tasks: BackgroundTasks,
-    parent: dict = Depends(get_current_parent)
+    parent: dict = Depends(get_current_parent),
+    only_if_missing: bool = False,
 ):
     db = await get_db()
     try:
+        if only_if_missing:
+            # Two learners may start the same unprepared topic at once.
+            await lock_for_update(db, "SELECT id FROM topics WHERE id = ?", (id,))
         topic = await verify_topic_ownership(id, parent["id"], db)
         prev_status = topic["status"]
         if prev_status == "generating":
             return {"message": "Generation already running", "topic_id": id, "status": "generating"}
-        if prev_status == "approved":
+        if only_if_missing:
+            # A stale picker must never trigger a replacement chapter.
+            bundle = await db.execute("SELECT id FROM lesson_bundles WHERE topic_id = ?", (id,))
+            if await bundle.fetchone():
+                return {"message": "Lesson already prepared", "topic_id": id, "status": "ready"}
+        elif prev_status == "approved":
             in_progress = await db.execute("SELECT id FROM topics WHERE textbook_id = ? AND chapter_number = ? AND status = 'generating'", (topic["textbook_id"], topic["chapter_number"]))
             if await in_progress.fetchone():
                 raise HTTPException(status_code=409, detail="A replacement version is already generating")
