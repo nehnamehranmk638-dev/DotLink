@@ -1,366 +1,294 @@
 import React, { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
-import { animate } from 'animejs';
-import { api } from '../../api';
+import { useLocation, useNavigate } from 'react-router-dom';
+import { api, cloudPreview } from '../../api';
+import { groupBySubject } from '../../utils/subjectFolders';
+import './ChapterPicker.css';
 
-export default function ChapterPicker() {
+// The outline includes ungenerated topics. The play API supplies progress and
+// identifies which version of each chapter is currently available to learners.
+function buildChapters(outline, play) {
+  const playable = new Map([...(play.pending_lessons || []), ...(play.topics || [])].map(t => [t.id, t]));
+  const byChapter = new Map();
+  for (const topic of outline) {
+    const number = topic.chapter_number || 1;
+    if (!byChapter.has(number)) byChapter.set(number, []);
+    byChapter.get(number).push(topic);
+  }
+  return [...byChapter].sort(([a], [b]) => a - b).map(([number, rows]) => {
+    const live = rows.find(row => playable.has(row.id));
+    const version = live ? live.version || 1 : Math.max(...rows.map(t => t.version || 1));
+    const topics = rows.filter(t => (t.version || 1) === version)
+      .sort((a, b) => a.topic_number - b.topic_number || a.start_page - b.start_page)
+      .map(t => ({ ...t, lesson: playable.get(t.id) }));
+    const first = topics[0];
+    const title = (first.chapter_title || first.chapter_name || '').replace(/^chapter\s*\d+[:\s-]*/i, '');
+    const total = topics.reduce((sum, t) => sum + progressOf(t), 0);
+    return { number, title, topics, progress: Math.round(total / topics.length) };
+  });
+}
+
+function progressOf(topic) {
+  if (topic.lesson?.is_mastered) return 100;
+  return Math.max(0, Math.min(100, topic.lesson?.study_progress || 0));
+}
+
+function SubjectCover({ folder, onClick }) {
+  return (
+    <button className="pick-subject" type="button" onClick={onClick}>
+      <span className="pick-notebook" aria-hidden="true">
+        <span className="pick-cover">
+          <svg viewBox="0 0 24 24" width="22" height="22" fill="#f28c28">
+            <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
+          </svg>
+        </span>
+      </span>
+      {folder.name}
+    </button>
+  );
+}
+
+function Steps({ folder, book, chapter, select }) {
+  const steps = [
+    { name: 'All subjects', path: {} },
+    { name: folder.name, path: { subject: folder.key } },
+  ];
+  if (book) steps.push({ name: book.title, path: { subject: folder.key, book: book.id } });
+  if (chapter) steps.push({ name: `Chapter ${chapter.number}` });
+  return (
+    <nav className="pick-steps" aria-label="Learning path">
+      {steps.map(({ name, path }, index) => (
+        <React.Fragment key={index}>
+          {index > 0 && <span aria-hidden="true">›</span>}
+          {index === steps.length - 1
+            ? <strong aria-current="page">{name}</strong>
+            : <button type="button" onClick={() => select(path)}>{name}</button>}
+        </React.Fragment>
+      ))}
+    </nav>
+  );
+}
+
+function Progress({ value, label }) {
+  return (
+    <div className="pick-progress">
+      <div role="progressbar" aria-label={label} aria-valuenow={value} aria-valuemin={0} aria-valuemax={100}>
+        <span style={{ width: `${value}%` }} />
+      </div>
+      <strong>{value}%</strong>
+    </div>
+  );
+}
+
+function topicStatus(topic) {
+  if (topic.status === 'generating') return 'Generating…';
+  if (!topic.lesson) return 'Lesson needed';
+  if (topic.lesson.is_mastered) return 'Completed';
+  if (!topic.lesson.is_unlocked) return 'Locked';
+  if (topic.lesson.has_active_session || progressOf(topic)) return 'In progress';
+  return 'Ready';
+}
+
+function TopicProgress({ topic, child }) {
   const navigate = useNavigate();
-  const [activeChild, setActiveChild] = useState(api.getActiveChild());
-  const [chapters, setChapters] = useState([]);
-  const [selectedChapter, setSelectedChapter] = useState(null);
-  const [loading, setLoading] = useState(true);
-
-  useEffect(() => {
-    loadChapters();
-  }, []);
-
-  const loadChapters = async () => {
+  const [starting, setStarting] = useState(false);
+  const [error, setError] = useState('');
+  const lesson = topic.lesson;
+  const seconds = lesson?.focus_seconds || 0;
+  const minutes = Math.round(seconds / 60);
+  const duration = seconds > 0 && minutes === 0 ? 'Less than a minute' : `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
+  const generating = topic.status === 'generating';
+  const canStart = child && lesson?.is_unlocked && !generating && !cloudPreview;
+  const start = async () => {
+    if (!canStart || starting) return;
+    setStarting(true);
+    setError('');
     try {
-      setLoading(true);
-      const kid = api.getActiveChild();
-      if (!kid) {
-        navigate('/login');
-        return;
-      }
-      setActiveChild(kid);
-
-      const res = await api.getPlayTopics(kid.id);
-      const topics = res.topics || [];
-
-      const parsedChapters = (res.chapters || []).map((chapter) => {
-        const chapterTopics = topics.filter(t => t.textbook_id === chapter.textbook_id && (t.chapter_number || 1) === chapter.chapter_number);
-        return {
-          id: `${chapter.textbook_id}:${chapter.chapter_number}`,
-          number: chapter.chapter_number,
-          title: chapter.chapter_title || `Chapter ${chapter.chapter_number}`,
-          subject: chapter.subject_tag,
-          topics: chapterTopics,
-          progress: chapterTopics.length ? Math.round(chapterTopics.reduce((sum, t) => sum + (t.study_progress || 0), 0) / chapterTopics.length) : 0,
-          focusMinutes: Math.round(chapterTopics.reduce((sum, t) => sum + (t.focus_seconds || 0), 0) / 60),
-          firstTopic: chapterTopics.find(t => t.is_unlocked && !t.is_mastered) || chapterTopics[0]
-        };
-      });
-      setChapters(parsedChapters);
-      const initial = parsedChapters[0] || null;
-      setSelectedChapter(initial);
-
-      // Trigger pop-in animation
-      setTimeout(() => {
-        animate('.chapter-wrapper', {
-          scale: [0.5, 1],
-          opacity: [0, 1],
-          delay: (el, i) => i * 60,
-          duration: 700,
-          ease: 'outBack'
-        });
-
-        if (initial) {
-          animateTimeline(initial.progress, initial.id);
-        }
-      }, 50);
-    } catch (e) {
-      console.error(e);
-    } finally {
-      setLoading(false);
+      const session = await api.startOrResumeSession(child.id, topic.id);
+      navigate(`/play/session/${session.session_id}`);
+    } catch (err) {
+      setError(err.message || 'Could not start this lesson. Please try again.');
+      setStarting(false);
     }
   };
 
-  const animateTimeline = (targetProgress) => {
-    const timelineFill = document.getElementById('timeline-fill');
-    const timelinePercent = document.getElementById('timeline-percent');
-    if (!timelineFill || !timelinePercent) return;
-
-    timelinePercent.innerText = `${targetProgress}%`;
-    animate(timelineFill, { width: `${targetProgress}%`, duration: 250, ease: 'outQuad' });
-  };
-
-  const handleSelectChapter = (ch) => {
-    setSelectedChapter(ch);
-    animateTimeline(ch.progress, ch.id);
-  };
-
-  const handleStartChapter = async () => {
-    const topic = selectedChapter?.firstTopic;
-    if (!topic?.is_unlocked) return;
-    try {
-      const session = await api.startOrResumeSession(activeChild.id, topic.id);
-      navigate(`/play/session/${session.session_id}`);
-    } catch (error) { console.error(error); }
-  };
+  let message = topicStatus(topic);
+  if (!child) message = 'Choose a learner in Study Space to start.';
+  else if (generating) message = 'Your lesson is being prepared.';
+  else if (!lesson) message = 'Use Generate Lesson & Quiz in Upload a Lesson to prepare this topic.';
+  else if (!lesson.is_unlocked) message = 'Pass the previous lesson’s quiz to unlock this topic.';
+  else if (lesson.is_mastered) message = 'Completed! Great job. 🏆';
+  else if (!progressOf(topic) && !lesson.has_active_session) message = 'Ready to dive in? 🚀';
 
   return (
-    <div style={{
-      fontFamily: "'Inter', sans-serif",
-      backgroundColor: '#a3b585',
-      minHeight: '100vh',
-      display: 'flex',
-      flexDirection: 'column',
-      alignItems: 'center',
-      justifyContent: 'center',
-      padding: '2rem 1rem'
-    }}>
-      {/* Top Header Bar */}
-      <div style={{
-        width: '100%',
-        maxWidth: '920px',
-        display: 'flex',
-        justifyContent: 'space-between',
-        alignItems: 'center',
-        marginBottom: '20px'
-      }}>
-        <button
-          onClick={() => navigate('/dashboard')}
-          style={{
-            backgroundColor: 'white',
-            color: '#45335d',
-            border: 'none',
-            borderRadius: '9999px',
-            padding: '8px 20px',
-            fontWeight: 700,
-            cursor: 'pointer',
-            boxShadow: '0 4px 10px rgba(0,0,0,0.1)'
-          }}
-        >
-          ← Parent Hub
-        </button>
+    <section className="pick-detail" aria-label="Topic progress">
+      <Progress label="Topic progress" value={progressOf(topic)} />
+      <p>{duration} studied · {message}</p>
+      {error && <p role="alert">{error}</p>}
+      <button type="button" className="pick-start" disabled={!canStart || starting} onClick={start}>
+        {starting ? 'Opening…' : 'Start / Continue'}
+      </button>
+    </section>
+  );
+}
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-          <span style={{ backgroundColor: 'white', color: '#45335d', padding: '6px 16px', borderRadius: '9999px', fontWeight: 800, fontSize: '0.9rem' }}>
-            👧 {activeChild?.name || 'Explorer'} (Grade {activeChild?.grade || 4})
-          </span>
-          <button
-            onClick={() => navigate('/play')}
-            style={{
-              backgroundColor: '#45335d',
-              color: 'white',
-              border: 'none',
-              borderRadius: '9999px',
-              padding: '8px 20px',
-              fontWeight: 800,
-              cursor: 'pointer'
-            }}
-          >
-            Study Space →
-          </button>
+function BookContents({ folder, book, child, path, select }) {
+  const [chapters, setChapters] = useState(null);
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const chapter = chapters?.find(item => item.number === path.chapter);
+  useEffect(() => {
+    let cancelled = false;
+    let timer;
+    async function load() {
+      try {
+        const [outline, play] = await Promise.all([
+          api.getTopics(book.id),
+          child ? api.getPlayTopics(child.id) : {},
+        ]);
+        if (cancelled) return;
+        const result = buildChapters(outline, play);
+        setChapters(result);
+        setError('');
+        if (result.some(ch => ch.topics.some(t => t.status === 'generating'))) {
+          timer = setTimeout(load, 5000);
+        }
+      } catch (err) {
+        if (!cancelled) setError(err.message || 'Could not load chapters and progress.');
+      }
+    }
+    load();
+    return () => { cancelled = true; clearTimeout(timer); };
+  }, [book.id, child, attempt]);
+
+  return (
+    <>
+      <Steps folder={folder} book={book} chapter={chapter} select={select} />
+      {error ? (
+        <p role="alert">{error} <button type="button" onClick={() => { setError(''); setAttempt(attempt + 1); }}>Try again</button></p>
+      ) : !chapters ? (
+        <p role="status">Loading chapters…</p>
+      ) : !chapters.length ? (
+        <p>No chapters have been added to this book yet.</p>
+      ) : !chapter ? (
+        <div className="pick-list" role="group" aria-label="Chapters">
+          {chapters.map(ch => (
+            <button className="pick-row" type="button" key={ch.number}
+              onClick={() => select({ subject: folder.key, book: book.id, chapter: ch.number })}>
+              <span>
+                <small>Chapter {ch.number} · {ch.topics.length} {ch.topics.length === 1 ? 'topic' : 'topics'}</small>
+                {ch.title || ch.topics[0].name}
+              </span>
+              <Progress value={ch.progress} label={`Chapter ${ch.number} progress`} />
+              <span aria-hidden="true">›</span>
+            </button>
+          ))}
         </div>
-      </div>
-
-      {/* Main Card */}
-      <div style={{
-        backgroundColor: '#ffffff',
-        borderRadius: '32px',
-        boxShadow: '0 10px 30px rgba(0, 0, 0, 0.05)',
-        border: '8px solid #c2abeb',
-        maxWidth: '900px',
-        width: '100%',
-        padding: '3rem 2rem',
-        display: 'flex',
-        flexDirection: 'column',
-        alignItems: 'center'
-      }}>
-        <h1 style={{
-          color: '#45335d',
-          textAlign: 'center',
-          fontSize: '2.5rem',
-          fontWeight: 700,
-          marginBottom: '2.5rem',
-          letterSpacing: '-0.025em'
-        }}>
-          Choose a Chapter
-        </h1>
-
-        {/* One notebook per PDF chapter */}
-        <div style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(85px, 1fr))',
-          gap: '24px 20px',
-          justifyItems: 'center',
-          width: '100%',
-          maxWidth: '820px'
-        }}>
-          {loading && <p>Loading your chapters…</p>}
-          {!loading && chapters.length === 0 && <p>Upload a textbook to choose a chapter.</p>}
-          {chapters.map((ch) => {
-            const isSelected = selectedChapter?.id === ch.id;
+      ) : (
+        <div className="pick-list" role="group" aria-label="Topics">
+          {chapter.title && <h2>{chapter.title}</h2>}
+          {chapter.topics.map((topic, index) => {
+            const expanded = path.topic === topic.id;
             return (
-              <div
-                key={ch.id}
-                className="chapter-wrapper"
-                role="button" tabIndex={0}
-                aria-label={`Choose ${ch.title}`}
-                onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); handleSelectChapter(ch); } }}
-                onClick={() => handleSelectChapter(ch)}
-                style={{
-                  display: 'flex',
-                  flexDirection: 'column',
-                  alignItems: 'center',
-                  cursor: 'pointer',
-                  opacity: 0,
-                  transform: 'scale(0.5)'
-                }}
-              >
-                {/* CSS Notebook Drawing */}
-                <div
-                  style={{
-                    position: 'relative',
-                    width: '75px',
-                    height: '95px',
-                    marginBottom: '0.5rem',
-                    transition: 'transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1)',
-                    transform: isSelected ? 'translateY(-6px) scale(1.1) rotate(-1deg)' : 'none'
-                  }}
-                  onMouseEnter={(e) => {
-                    if (!isSelected) e.currentTarget.style.transform = 'translateY(-8px) scale(1.05) rotate(-2deg)';
-                  }}
-                  onMouseLeave={(e) => {
-                    if (!isSelected) e.currentTarget.style.transform = 'none';
-                  }}
-                >
-                  {/* Yellow Bookmark Ribbon at bottom */}
-                  <div
-                    style={{
-                      position: 'absolute',
-                      bottom: '-14px',
-                      left: '14px',
-                      width: '14px',
-                      height: '24px',
-                      backgroundColor: '#FFC000',
-                      zIndex: 0,
-                      clipPath: 'polygon(0 0, 100% 0, 100% 100%, 50% 75%, 0 100%)',
-                      boxShadow: '0 2px 4px rgba(0,0,0,0.1)'
-                    }}
-                  />
-
-                  {/* White Pages peaking out */}
-                  <div
-                    style={{
-                      position: 'absolute',
-                      top: '-4px',
-                      left: '4px',
-                      width: '75px',
-                      height: '98px',
-                      backgroundColor: '#fcf8f2',
-                      borderRadius: '4px 10px 10px 4px',
-                      border: '1.5px solid #e0d4c3',
-                      zIndex: 1,
-                      backgroundImage: 'repeating-linear-gradient(to bottom, transparent, transparent 4px, rgba(0,0,0,0.04) 4px, rgba(0,0,0,0.04) 5px)'
-                    }}
-                  />
-
-                  {/* Red Cover with Heart */}
-                  <div
-                    style={{
-                      position: 'absolute',
-                      top: 0,
-                      left: 0,
-                      width: '71px',
-                      height: '95px',
-                      backgroundColor: '#CD4B4B',
-                      borderRadius: '4px 8px 8px 4px',
-                      zIndex: 2,
-                      boxShadow: isSelected
-                        ? 'inset 4px 0 8px rgba(0,0,0,0.15), 0 10px 18px -3px rgba(205, 75, 75, 0.5)'
-                        : 'inset 4px 0 8px rgba(0,0,0,0.15), 2px 2px 5px rgba(0,0,0,0.1)',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      border: isSelected ? '2px solid #FFD100' : 'none'
-                    }}
-                  >
-                    {/* Spine crease */}
-                    <div style={{ position: 'absolute', left: '5px', top: 0, bottom: 0, width: '2px', background: 'rgba(0,0,0,0.08)' }} />
-
-                    {/* SVG Orange Heart */}
-                    <svg viewBox="0 0 24 24" style={{ width: '22px', height: '22px', fill: '#F28C28', transform: 'rotate(-5deg)' }}>
-                      <path d="M12 21.35l-1.45-1.32C5.4 15.36 2 12.28 2 8.5 2 5.42 4.42 3 7.5 3c1.74 0 3.41.81 4.5 2.09C13.09 3.81 14.76 3 16.5 3 19.58 3 22 5.42 22 8.5c0 3.78-3.4 6.86-8.55 11.54L12 21.35z" />
-                    </svg>
-                  </div>
-                </div>
-
-                <span style={{ fontFamily: "'Kalam', cursive", color: '#45335d', fontWeight: 700, fontSize: '1rem', marginTop: '4px', maxWidth: '140px', textAlign: 'center', overflowWrap: 'anywhere' }}>
-                  {ch.title}
-                </span>
+              <div key={topic.id} className="pick-topic">
+                <button className="pick-row" type="button" aria-expanded={expanded}
+                  onClick={() => select({ ...path, topic: expanded ? null : topic.id }, true)}>
+                  <span>
+                    <small>Topic {chapter.number}.{topic.topic_number || index + 1} · {topicStatus(topic)}</small>
+                    {topic.name.replace(/^Topic\s*\d+(?:\.\d+)?[:\s-]+/i, '')}
+                  </span>
+                  {!expanded && <strong>{progressOf(topic)}%</strong>}
+                  <span aria-hidden="true">{expanded ? '−' : '+'}</span>
+                </button>
+                {expanded && <TopicProgress topic={topic} child={child} />}
               </div>
             );
           })}
         </div>
+      )}
+    </>
+  );
+}
 
-        {/* Interactive Progress Timeline */}
-        {selectedChapter && (
-          <div style={{
-            width: '100%',
-            maxWidth: '620px',
-            marginTop: '2.5rem',
-            paddingTop: '1.8rem',
-            borderTop: '2px dashed #c2abeb',
-            textAlign: 'center'
-          }}>
-            <h2 style={{ fontSize: '1.25rem', fontWeight: 700, color: '#45335d', marginBottom: '8px' }}>
-              Chapter <span style={{ color: '#658d68' }}>{selectedChapter.number}</span> Progress ·{' '}
-              <span style={{ fontSize: '1.05rem', color: '#7b669d' }}>{selectedChapter.title}</span>
-            </h2>
+export default function ChapterPicker() {
+  const navigate = useNavigate();
+  const { state } = useLocation();
+  const path = state?.picker || {};
+  const [child, setChild] = useState(() => api.getActiveChild());
+  const [folders, setFolders] = useState(null);
+  const [error, setError] = useState('');
+  const [attempt, setAttempt] = useState(0);
+  const folder = folders?.find(item => item.key === path.subject);
+  const book = folder?.books.find(item => item.id === path.book);
+  const select = (picker, replace = false) => navigate('/chapters', { state: { picker }, replace });
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '16px' }}>
-              <span style={{ fontSize: '0.85rem', fontWeight: 600, color: '#8975a6' }}>0%</span>
-              <div style={{
-                width: '100%',
-                backgroundColor: '#f0e6fa',
-                borderRadius: '9999px',
-                height: '14px',
-                overflow: 'hidden',
-                margin: '1rem 0',
-                boxShadow: 'inset 0 2px 4px rgba(0,0,0,0.05)',
-                position: 'relative'
-              }}>
-                <div
-                  id="timeline-fill"
-                  style={{
-                    height: '100%',
-                    width: `${selectedChapter.progress}%`,
-                    background: '#658d68',
-                    borderRadius: '9999px',
-                    position: 'relative'
-                  }}
-                />
-              </div>
-              <span id="timeline-percent" style={{ fontSize: '0.85rem', fontWeight: 700, color: '#45335d', width: '48px', textAlign: 'right' }}>
-                {selectedChapter.progress}%
-              </span>
-            </div>
+  useEffect(() => {
+    let cancelled = false;
+    async function loadLibrary() {
+      try {
+        const [books, kids] = await Promise.all([
+          api.getTextbooks(),
+          api.getActiveChild() ? [] : api.getChildren(),
+        ]);
+        if (cancelled) return;
+        if (kids.length) {
+          api.setActiveChild(kids[0]);
+          setChild(kids[0]);
+        }
+        setFolders(groupBySubject(books));
+      } catch (err) {
+        if (!cancelled) setError(err.message || 'Could not load your textbooks.');
+      }
+    }
+    loadLibrary();
+    return () => { cancelled = true; };
+  }, [attempt]);
 
-            <p style={{ color: '#8975a6', fontSize: '0.9rem', marginTop: '6px', fontWeight: 500 }}>
-              {selectedChapter.focusMinutes} minutes studied · {selectedChapter.topics.length ? '' : 'Awaiting parent review · '}
-              {selectedChapter.progress === 100
-                ? 'Completed! Great job. 🏆'
-                : selectedChapter.progress > 0
-                ? "Keep going, you're doing great! ⭐"
-                : 'Not started yet. Ready to dive in? 🚀'}
-            </p>
-
-            <button
-              disabled={!selectedChapter.firstTopic?.is_unlocked}
-              onClick={handleStartChapter}
-              style={{
-                marginTop: '16px',
-                backgroundColor: '#658d68',
-                color: 'white',
-                border: 'none',
-                borderRadius: '9999px',
-                padding: '12px 32px',
-                fontSize: '1.05rem',
-                fontWeight: 800,
-                cursor: 'pointer',
-                boxShadow: '0 6px 15px rgba(101, 141, 104, 0.35)',
-                transition: 'transform 0.15s ease'
-              }}
-              onMouseEnter={(e) => (e.currentTarget.style.transform = 'translateY(-2px)')}
-              onMouseLeave={(e) => (e.currentTarget.style.transform = 'translateY(0)')}
-            >
-              Start / Continue Chapter {selectedChapter.id} →
-            </button>
+  return (
+    <main className="pick-page">
+      <header className="pick-header">
+        <button type="button" onClick={() => navigate(cloudPreview ? '/curriculum' : '/dashboard')}>
+          {cloudPreview ? '← Uploaded Textbooks' : '← Parent Hub'}
+        </button>
+        {child && <span>👧 {child.name} (Grade {child.grade})</span>}
+        {cloudPreview
+          ? <strong>View only</strong>
+          : <button type="button" className="pick-study" onClick={() => navigate('/play')}>Study Space →</button>}
+      </header>
+      <div className="pick-card">
+        <h1>Choose a Topic</h1>
+        {error ? (
+          <p role="alert">{error} <button type="button" onClick={() => { setError(''); setAttempt(attempt + 1); }}>Try again</button></p>
+        ) : !folders ? (
+          <p role="status">Loading subjects…</p>
+        ) : !folders.length ? (
+          <div className="pick-empty">
+            <p>No textbooks have been uploaded yet.</p>
+            {!cloudPreview && <button type="button" onClick={() => navigate('/curriculum')}>Upload a Lesson</button>}
           </div>
+        ) : !folder ? (
+          <div className="pick-subjects" role="group" aria-label="Subject folders">
+            {folders.map(item => (
+              <SubjectCover key={item.key} folder={item} onClick={() => select({ subject: item.key })} />
+            ))}
+          </div>
+        ) : !book ? (
+          <>
+            <Steps folder={folder} select={select} />
+            <div className="pick-list" role="group" aria-label="Textbooks">
+              {folder.books.map(item => (
+                <button className="pick-row" type="button" key={item.id}
+                  onClick={() => select({ subject: folder.key, book: item.id })}>
+                  <span>{item.title}</span>
+                  <strong>Grade {item.grade}</strong>
+                  <span aria-hidden="true">›</span>
+                </button>
+              ))}
+            </div>
+          </>
+        ) : (
+          <BookContents key={book.id} folder={folder} book={book} path={path} child={child} select={select} />
         )}
       </div>
-    </div>
+    </main>
   );
 }

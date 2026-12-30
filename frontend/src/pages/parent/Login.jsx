@@ -145,7 +145,8 @@ export default function Login({ initialSignUp = false }) {
       }
 
       // Navigate to Parent Hub
-      navigate(cloudPreview ? '/curriculum' : '/dashboard');
+      const previewPage = location.state?.from === '/chapters' ? '/chapters' : '/curriculum';
+      navigate(cloudPreview ? previewPage : '/dashboard');
     } catch (err) {
       setError(err.message || 'Authentication failed. Please check your credentials.');
     } finally {

@@ -2,69 +2,8 @@ import React, { useCallback, useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { animate, createTimeline } from 'animejs';
 import { api, cloudPreview } from '../../api';
+import { AVAILABLE_TAGS } from '../../utils/subjectFolders';
 import './Curriculum.css';
-
-const AVAILABLE_TAGS = [
-  'Maths',
-  'Science',
-  'History',
-  'Geography',
-  'English',
-  'EVS',
-  'Hindi',
-  'Social Studies'
-];
-
-function groupBySubject(books) {
-  const folders = new Map();
-  for (const book of books) {
-    const label = book.subject_tag?.trim().replace(/\s+/g, ' ') || 'Uncategorised';
-    const key = label.toLowerCase();
-    if (!folders.has(key)) {
-      const name = AVAILABLE_TAGS.find(tag => tag.toLowerCase() === key) || label;
-      folders.set(key, { key, name, books: [] });
-    }
-    folders.get(key).books.push(book);
-  }
-  return [...folders.values()].sort((a, b) => a.name.localeCompare(b.name));
-}
-
-function SubjectFolders({ folders, openFolder, onSelect, disabled }) {
-  return (
-    <div className="curriculum-folders" role="group" aria-label="Subject folders">
-      {folders.map(folder => {
-        const open = openFolder === folder;
-        const count = folder.books.length;
-        const bookCount = `${count} ${count === 1 ? 'book' : 'books'}`;
-        return (
-          <button
-            type="button"
-            className="curriculum-folder"
-            key={folder.key}
-            aria-label={`${folder.name} ${bookCount}`}
-            aria-expanded={open}
-            aria-controls={open ? 'subject-books' : undefined}
-            disabled={disabled}
-            onClick={() => onSelect(open ? null : folder.key)}
-          >
-            <svg aria-hidden="true" width="38" height="34" viewBox="0 0 40 34" fill="none">
-              <path d="M2 8a5 5 0 0 1 5-5h8l5 5h13a4 4 0 0 1 4 4v14a5 5 0 0 1-5 5H7a5 5 0 0 1-5-5Z" fill="currentColor" />
-              <rect x="6" y="10" width="27" height="13" rx="2" fill="white" />
-              <path d="M2 15a3 3 0 0 1 3-3h30a3 3 0 0 1 3 3l-2 12a5 5 0 0 1-5 4H8a5 5 0 0 1-5-4Z" fill={open ? '#a7dbb2' : '#d8b4fe'} />
-            </svg>
-            <span>
-              {folder.name}
-              <small>{bookCount}</small>
-            </span>
-            <svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none">
-              <path d={open ? 'M3 10l5-5 5 5' : 'M3 6l5 5 5-5'} stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" />
-            </svg>
-          </button>
-        );
-      })}
-    </div>
-  );
-}
 
 function pageRange(start, end) {
   return start === end ? `Page ${start}` : `Pages ${start}–${end}`;
@@ -86,11 +25,8 @@ export default function Curriculum() {
   const [activeChild, setActiveChild] = useState(() => api.getActiveChild());
   const [textbooks, setTextbooks] = useState([]);
   const [loadingBooks, setLoadingBooks] = useState(true);
-  const [subjectKey, setSubjectKey] = useState(null);
   const [bookId, setBookId] = useState(null);
-  const folders = groupBySubject(textbooks);
-  const openFolder = folders.find(folder => folder.key === subjectKey);
-  const selectedTextbook = openFolder?.books.find(book => book.id === bookId);
+  const selectedTextbook = textbooks.find(book => book.id === bookId);
   const [topics, setTopics] = useState([]);
   const [loadingTopics, setLoadingTopics] = useState(false);
   const [topicError, setTopicError] = useState('');
@@ -140,15 +76,6 @@ export default function Curriculum() {
       }).catch(err => setErrorMessage(err.message));
     }
   }, [loadBooks]);
-
-  const handleSelectSubject = (key) => {
-    selection.current++;
-    setSubjectKey(key);
-    setBookId(null);
-    setTopics([]);
-    setTopicError('');
-    setLoadingTopics(false);
-  };
 
   const handleSelectTextbook = async (tb) => {
     const request = ++selection.current;
@@ -292,7 +219,7 @@ export default function Curriculum() {
       const res = await api.uploadAndChunkTextbook(formData);
       setStatusMessage(outlineMessage(res));
 
-      // Keep the upload accessible through its folder even if the refresh fails.
+      // Open the new upload immediately even if the book list refresh fails.
       const uploadedBook = {
         id: res.textbook_id,
         title: res.title,
@@ -301,7 +228,12 @@ export default function Curriculum() {
       };
       lastUpload.current = { ...uploadedBook, topics: res.topics || [] };
       setTextbooks((books) => [uploadedBook, ...books.filter((book) => book.id !== uploadedBook.id)]);
-      handleSelectSubject(null);
+      selection.current++;
+      setBookId(uploadedBook.id);
+      setTopics(res.topics || []);
+      setExpandedChapters(Object.fromEntries((res.topics || []).map(t => [t.chapter_number || 1, true])));
+      setTopicError('');
+      setLoadingTopics(false);
 
       // Reset upload card for subsequent uploads
       resetUploadCard();
@@ -462,6 +394,12 @@ export default function Curriculum() {
           {cloudPreview ? 'Log out' : '← Parent Hub'}
         </button>
 
+        {cloudPreview && (
+          <button className="btn" type="button" onClick={() => navigate('/chapters')}
+            style={{ background: '#45335d', color: 'white', borderRadius: '9999px' }}>
+            Pick What to Learn →
+          </button>
+        )}
         {cloudPreview && <strong>Live textbooks · View only</strong>}
 
         {activeChild && (
@@ -856,48 +794,40 @@ export default function Curriculum() {
                   📚 Uploaded Textbooks
                 </h2>
                 <span style={{ fontSize: '15px', fontWeight: 700, color: '#6b7280' }}>
-                  {openFolder ? 'Select a book to see its chapters and topics' : 'Choose a subject to see its books'}
+                  Select a book to see its chapters and topics
                 </span>
               </div>
 
-              <SubjectFolders
-                folders={folders}
-                openFolder={openFolder}
-                onSelect={handleSelectSubject}
-                disabled={rebuilding}
-              />
-              {openFolder && (
-                <div id="subject-books" role="group" aria-label={`${openFolder.name} textbooks`}
-                  style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginTop: '16px' }}>
-                  {openFolder.books.map((tb) => {
-                    const isSelected = selectedTextbook?.id === tb.id;
-                    return (
-                      <button
-                        type="button"
-                        key={tb.id}
-                        aria-pressed={isSelected}
-                        disabled={rebuilding}
-                        onClick={() => handleSelectTextbook(tb)}
-                        style={{
-                          overflowWrap: 'anywhere',
-                          padding: '10px 20px',
-                          borderRadius: '16px',
-                          fontWeight: 700,
-                          fontSize: '15px',
-                          cursor: 'pointer',
-                          border: isSelected ? '3px solid #6a9a73' : '2px solid #e5e7eb',
-                          backgroundColor: isSelected ? '#ecfdf5' : '#f9fafb',
-                          color: isSelected ? '#065f46' : '#374151',
-                          boxShadow: isSelected ? '0 4px 10px rgba(106, 154, 115, 0.2)' : 'none',
-                          transition: 'all 0.15s ease'
-                        }}
-                      >
-                        {tb.title} · <span style={{ opacity: 0.8 }}>Grade {tb.grade}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
+              <div className="uploaded-books" role="group" aria-label="Textbooks"
+                style={{ display: 'flex', flexWrap: 'wrap', gap: '10px', marginTop: '16px' }}>
+                {textbooks.map((tb) => {
+                  const isSelected = selectedTextbook?.id === tb.id;
+                  return (
+                    <button
+                      type="button"
+                      key={tb.id}
+                      aria-pressed={isSelected}
+                      disabled={rebuilding}
+                      onClick={() => handleSelectTextbook(tb)}
+                      style={{
+                        overflowWrap: 'anywhere',
+                        padding: '10px 20px',
+                        borderRadius: '16px',
+                        fontWeight: 700,
+                        fontSize: '15px',
+                        cursor: 'pointer',
+                        border: isSelected ? '3px solid #6a9a73' : '2px solid #e5e7eb',
+                        backgroundColor: isSelected ? '#ecfdf5' : '#f9fafb',
+                        color: isSelected ? '#065f46' : '#374151',
+                        boxShadow: isSelected ? '0 4px 10px rgba(106, 154, 115, 0.2)' : 'none',
+                        transition: 'all 0.15s ease'
+                      }}
+                    >
+                      {tb.title} · {tb.subject_tag} · <span style={{ opacity: 0.8 }}>Grade {tb.grade}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             {/* Chapters & Topics List */}

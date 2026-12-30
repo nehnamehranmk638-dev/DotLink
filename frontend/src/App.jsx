@@ -17,9 +17,10 @@ import RemediationDev from './pages/dev/RemediationDev';
 import { api, cloudPreview } from './api';
 
 function ProtectedRoute({ children }) {
+  const location = useLocation();
   const user = api.getUser();
   if (!user) {
-    return <Navigate to="/login" replace />;
+    return <Navigate to="/login" replace state={{ from: location.pathname }} />;
   }
   return children;
 }
@@ -31,6 +32,7 @@ function NavigationWrapper() {
       <Routes>
         <Route path="/login" element={<Login />} />
         <Route path="/curriculum" element={<ProtectedRoute><Curriculum /></ProtectedRoute>} />
+        <Route path="/chapters" element={<ProtectedRoute><ChapterPicker /></ProtectedRoute>} />
         <Route path="*" element={<Navigate to="/curriculum" replace />} />
       </Routes>
     );
@@ -86,7 +88,7 @@ function NavigationWrapper() {
           }
         />
 
-        {/* Choose a Chapter with CSS Notebooks & Animated Progress Timeline */}
+        {/* Pick What to Learn */}
         <Route
           path="/chapters"
           element={

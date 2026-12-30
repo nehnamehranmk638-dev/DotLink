@@ -1,0 +1,283 @@
+.pick-page {
+  min-height: 100vh;
+  background: #a3b585;
+  color: #45335d;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  align-items: center;
+  padding: 32px 16px;
+  font-family: 'Inter', sans-serif;
+}
+
+.pick-page button {
+  font-family: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  cursor: pointer;
+}
+
+.pick-page button:focus-visible {
+  outline: 3px solid #7c3aed;
+  outline-offset: 4px;
+}
+
+.pick-header {
+  width: min(100%, 920px);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 20px;
+}
+
+.pick-header > * {
+  font-size: .9rem;
+  font-weight: 800;
+  border-radius: 999px;
+  padding: 8px 16px;
+  overflow-wrap: anywhere;
+}
+
+.pick-header button, .pick-header span {
+  background: white;
+}
+
+.pick-header button:first-child {
+  margin-right: auto;
+  box-shadow: 0 4px 10px #0001;
+}
+
+.pick-header .pick-study, .pick-header strong {
+  color: white;
+  background: #45335d;
+}
+
+.pick-card {
+  width: min(100%, 900px);
+  padding: clamp(24px, 5vw, 48px) clamp(16px, 4vw, 36px);
+  border: 8px solid #c2abeb;
+  border-radius: 32px;
+  box-shadow: 0 10px 30px #0001;
+  background: white;
+  text-align: center;
+}
+
+.pick-card h1 {
+  font-size: clamp(1.9rem, 5vw, 2.5rem);
+  letter-spacing: -.025em;
+}
+
+.pick-card p, .pick-empty {
+  margin-top: 16px;
+  line-height: 1.5;
+}
+
+.pick-card [role="alert"] { color: #9f1239; }
+.pick-card p button, .pick-empty button {
+  text-decoration: underline;
+  padding: 8px;
+  font-weight: 700;
+}
+
+.pick-subjects {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 135px), 1fr));
+  gap: 28px 18px;
+  margin-top: 40px;
+}
+
+.pick-subjects .pick-subject {
+  display: flex;
+  flex-direction: column;
+  justify-self: center;
+  align-items: center;
+  font: 700 1.1rem/1.35 'Kalam', cursive;
+  overflow-wrap: anywhere;
+  max-width: 100%;
+  border-radius: 12px;
+  padding: 6px;
+  animation: pick-arrive .4s ease-out;
+}
+
+@keyframes pick-arrive {
+  from { opacity: 0; transform: translateY(8px) scale(.94); }
+}
+
+.pick-notebook {
+  position: relative;
+  width: 75px;
+  height: 95px;
+  margin-bottom: 17px;
+  transition: transform .2s ease;
+}
+
+.pick-notebook::before {
+  content: "";
+  position: absolute;
+  bottom: -14px;
+  left: 14px;
+  width: 14px;
+  height: 24px;
+  background: #ffc000;
+  clip-path: polygon(0 0, 100% 0, 100% 100%, 50% 75%, 0 100%);
+}
+
+.pick-notebook::after {
+  content: "";
+  position: absolute;
+  inset: -4px -4px 1px 4px;
+  border: 1.5px solid #e0d4c3;
+  border-radius: 4px 10px 10px 4px;
+  background: repeating-linear-gradient(transparent 0 4px, #0001 4px 5px), #fcf8f2;
+}
+
+.pick-cover {
+  position: absolute;
+  inset: 0 4px 0 0;
+  z-index: 1;
+  display: grid;
+  place-items: center;
+  background: linear-gradient(90deg, transparent 5px, #0001 5px 7px, transparent 7px), #cd4b4b;
+  border-radius: 4px 8px 8px 4px;
+  box-shadow: inset 4px 0 8px #0002, 2px 2px 5px #0002;
+}
+
+.pick-subject:is(:hover, :focus-visible) .pick-notebook {
+  transform: translateY(-6px) scale(1.08) rotate(-1deg);
+}
+
+.pick-subject:is(:hover, :focus-visible) .pick-cover {
+  outline: 2px solid #ffd100;
+  box-shadow: inset 4px 0 8px #0002, 0 10px 18px -3px #cd4b4b80;
+}
+
+.pick-steps {
+  display: flex;
+  gap: 6px 12px;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  padding: 16px 0 20px;
+  margin-bottom: 22px;
+  border-bottom: 2px dashed #c2abeb;
+  overflow-wrap: anywhere;
+}
+
+.pick-steps button {
+  background: #f3e8ff;
+  padding: 7px 14px;
+  border-radius: 999px;
+  font-size: .9rem;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.pick-steps button:hover { background: #e7d4fa; }
+.pick-steps span { color: #896bb2; font-size: 1.3rem; }
+
+.pick-list {
+  display: grid;
+  gap: 12px;
+  max-width: 700px;
+  margin: auto;
+  overflow-wrap: anywhere;
+}
+
+.pick-list h2 { font-size: 1.3rem; margin-bottom: 4px; }
+.pick-list .pick-row {
+  display: flex;
+  width: 100%;
+  gap: 14px;
+  align-items: center;
+  text-align: left;
+  font: 700 1.1rem/1.35 'Outfit', sans-serif;
+  background: #faf5ff;
+  border: 2px solid #eadcf9;
+  border-radius: 18px;
+  padding: 14px 20px;
+  transition: background .16s, border-color .16s;
+}
+
+.pick-list .pick-row:is(:hover, [aria-expanded="true"]) {
+  border-color: #a1c7a6;
+  background: #edf9ed;
+}
+
+.pick-row > span:first-child { flex: 1; }
+.pick-row > span:last-child { font-size: 1.45rem; }
+.pick-row small {
+  display: block;
+  font: 700 .8rem/1.5 'Inter', sans-serif;
+  color: #765495;
+  margin-bottom: 3px;
+}
+
+.pick-row > strong {
+  font-size: .9rem;
+  white-space: nowrap;
+  color: #674988;
+}
+
+.pick-progress {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+  font: 700 .9rem 'Inter', sans-serif;
+}
+
+.pick-row .pick-progress { width: 27%; }
+.pick-progress [role="progressbar"] {
+  flex: 1;
+  background: #efe5f9;
+  box-shadow: inset 0 2px 4px #0001;
+  height: 12px;
+  border-radius: 999px;
+  overflow: hidden;
+}
+
+.pick-progress span {
+  display: block;
+  height: 100%;
+  border-radius: inherit;
+  background: #658d68;
+  transition: width .25s ease;
+}
+
+.pick-detail {
+  padding: 20px 14px 12px;
+  color: #65527d;
+  font-size: .92rem;
+}
+
+.pick-detail .pick-start {
+  font-weight: 800;
+  margin-top: 16px;
+  padding: 14px 32px;
+  width: min(100%, 340px);
+  font-size: 1.05rem;
+  color: white;
+  border-radius: 999px;
+  background: #59805c;
+  box-shadow: 0 6px 15px #658d6859;
+}
+
+.pick-start:enabled:hover { background: #4f7757; }
+.pick-start:disabled { background: #dce7dc; color: #465e48; box-shadow: none; cursor: not-allowed; }
+
+@media (max-width: 540px) {
+  .pick-page { padding: 18px 10px; }
+  .pick-header span { order: 1; width: 100%; text-align: center; }
+  .pick-header > * { padding: 8px 12px; font-size: .8rem; }
+  .pick-subjects { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 22px 8px; }
+  .pick-subject:last-child:nth-child(odd) { grid-column: 1 / -1; }
+  .pick-list .pick-row { font-size: 1rem; padding: 12px; gap: 8px; }
+  .pick-row .pick-progress { width: auto; }
+  .pick-row .pick-progress [role="progressbar"] { width: 0; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .pick-subjects .pick-subject { animation: none; }
+  .pick-notebook, .pick-progress span { transition: none; }
+}
