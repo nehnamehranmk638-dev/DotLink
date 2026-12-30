@@ -241,6 +241,9 @@ function BookContents({ folder, book, child, path, select }) {
         <div className="pick-list" role="group" aria-label="Topics">
           {chapter.title && <h2>{chapter.title}</h2>}
           {chapter.topics.map((topic, index) => {
+            if (chapter.topics.length === 1 && topic.name === chapter.title) {
+              return <TopicProgress key={topic.id} topic={topic} child={child} onQueued={watchGeneration} />;
+            }
             const expanded = path.topic === topic.id;
             return (
               <div key={topic.id} className="pick-topic">

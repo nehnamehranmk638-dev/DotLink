@@ -30,7 +30,7 @@ async def get_db():
 async def lock_for_update(db, query, params):
     if isinstance(db, postgres.PostgresDatabase):
         await db.execute(query + " FOR UPDATE", params)
-    else:
+    elif not db.in_transaction:
         await db.execute("BEGIN IMMEDIATE")
 
 
@@ -77,6 +77,20 @@ async def init_db():
             storage_path TEXT,
             page_count INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL DEFAULT (datetime('now'))
+        );
+        """)
+
+        await db.execute("""
+        CREATE TABLE IF NOT EXISTS chapter_files (
+            textbook_id TEXT NOT NULL REFERENCES textbooks(id) ON DELETE CASCADE,
+            chapter_number INTEGER NOT NULL,
+            chapter_title TEXT NOT NULL,
+            start_page INTEGER NOT NULL,
+            end_page INTEGER NOT NULL,
+            fingerprint TEXT NOT NULL,
+            content BLOB NOT NULL,
+            PRIMARY KEY (textbook_id, chapter_number),
+            UNIQUE (textbook_id, fingerprint)
         );
         """)
 

@@ -89,6 +89,14 @@ it('resumes exactly the selected topic and displays that learner’s progress wi
   expect(api.generateLesson).not.toHaveBeenCalled();
 });
 
+it('opens progress directly for a short chapter with no separate topics', async () => {
+  api.getTopics.mockResolvedValue([{ ...adding, name: 'Addition' }]);
+  await openBook();
+  await choose(/Addition/);
+  expect(screen.getByRole('button', { name: 'Start / Continue' })).toBeEnabled();
+  expect(screen.queryByRole('button', { name: /Topic 2.1/ })).not.toBeInTheDocument();
+});
+
 async function openAdding() {
   await openBook();
   await choose(/Addition/);

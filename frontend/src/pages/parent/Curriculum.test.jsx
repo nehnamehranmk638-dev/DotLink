@@ -23,6 +23,7 @@ beforeEach(() => {
   vi.spyOn(api, 'getChildren').mockResolvedValue([]);
   vi.spyOn(api, 'getTextbooks').mockResolvedValue([]);
   vi.spyOn(api, 'getTopics').mockResolvedValue([topic]);
+  vi.spyOn(api, 'inspectPdf').mockResolvedValue({ kind: 'textbook' });
   vi.spyOn(api, 'uploadAndChunkTextbook').mockResolvedValue({ textbook_id: book.id,
     title: book.title, subject_tag: book.subject_tag,
     chapters: [{ chapter_number: 1 }], topics: [topic] });
@@ -87,7 +88,7 @@ describe('Uploaded textbooks', () => {
     fireEvent.change(screen.getByLabelText('Textbook PDF'), {
       target: { files: [new File(['test pdf'], 'planets.pdf', { type: 'application/pdf' })] }
     });
-    fireEvent.change(await screen.findByPlaceholderText('Type or pick a tag...'), { target: { value: 'Astronomy' } });
+    fireEvent.change(await screen.findByLabelText('Subject'), { target: { value: 'Astronomy' } });
     fireEvent.click(screen.getByRole('button', { name: 'Done' }));
     expect(await screen.findByRole('button', { name: /Our Solar System.*Astronomy.*Grade 4/ })).toHaveAttribute('aria-pressed', 'true');
     expect(api.uploadAndChunkTextbook.mock.calls[0][0].get('subject_tag')).toBe('Astronomy');
@@ -97,6 +98,55 @@ describe('Uploaded textbooks', () => {
 });
 
 describe('Curriculum upload results', () => {
+  it('suggests a single chapter, filters books and appends editable metadata to an existing book', async () => {
+    api.getTextbooks.mockResolvedValue([book, { ...book, id: '2', title: 'Next year', grade: 5 },
+      { ...book, id: '3', title: 'Poems', subject_tag: 'English' }]);
+    api.inspectPdf.mockResolvedValue({ kind: 'chapter', number: 2, title: 'Squares', subject: 'Maths', grade: 4 });
+    render(<MemoryRouter><Curriculum /></MemoryRouter>);
+    fireEvent.change(screen.getByLabelText('Textbook PDF'), {
+      target: { files: [new File(['pdf'], 'two.pdf', { type: 'application/pdf' })] }
+    });
+    expect(await screen.findByRole('button', { name: 'Individual chapter' })).toHaveAttribute('aria-pressed', 'true');
+    expect(screen.queryByRole('option', { name: 'Next year' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('option', { name: 'Poems' })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText('Textbook'), { target: { value: book.id } });
+    await waitFor(() => expect(api.getTopics).toHaveBeenCalledWith(book.id));
+    expect(screen.getByLabelText('Chapter title')).toHaveValue('Squares');
+    fireEvent.change(screen.getByLabelText('Chapter title'), { target: { value: 'New squares' } });
+    fireEvent.change(screen.getByLabelText('Chapter number'), { target: { value: 1 } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add chapter' }));
+    expect(await screen.findByRole('alert')).toHaveTextContent('unique number');
+    expect(api.uploadAndChunkTextbook).not.toHaveBeenCalled();
+    fireEvent.change(screen.getByLabelText('Chapter number'), { target: { value: 3 } });
+    const added = { ...topic, id: 'next', chapter_number: 3, chapter_title: 'New squares', name: 'Drawing' };
+    api.getTopics.mockResolvedValue([topic, added]);
+    api.uploadAndChunkTextbook.mockResolvedValue({ textbook_id: book.id, title: book.title, topics: [added] });
+    fireEvent.click(screen.getByRole('button', { name: 'Add chapter' }));
+    expect(await screen.findByText(/Topic 3.1: Drawing/)).toBeInTheDocument();
+    expect(screen.getByText(/2 chapters · 2 topics/)).toBeInTheDocument();
+    const form = api.uploadAndChunkTextbook.mock.calls[0][0];
+    expect(form.get('textbook_id')).toEqual(book.id);
+    expect(JSON.parse(form.get('chapters'))).toEqual([{ number: 3, title: 'New squares' }]);
+    expect(form.get('files').name).toEqual('two.pdf');
+  });
+
+  it('accepts multiple PDFs for one new book, even without automatic suggestions', async () => {
+    api.inspectPdf.mockRejectedValue(new Error('Offline'));
+    render(<MemoryRouter><Curriculum /></MemoryRouter>);
+    const files = ['Introduction.pdf', 'Activities.pdf'].map(name => new File([name], name, { type: 'application/pdf' }));
+    fireEvent.drop(screen.getByLabelText('Textbook PDF'), { dataTransfer: { files } });
+    expect(await screen.findByRole('button', { name: 'Full textbook' })).toBeDisabled();
+    fireEvent.change(screen.getByLabelText('Subject'), { target: { value: 'Music' } });
+    fireEvent.change(screen.getByLabelText('New textbook name'), { target: { value: 'Making music' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Add chapters' }));
+    await waitFor(() => expect(api.uploadAndChunkTextbook).toHaveBeenCalledTimes(1));
+    const form = api.uploadAndChunkTextbook.mock.calls[0][0];
+    expect(form.getAll('files').map(file => file.name)).toEqual(files.map(file => file.name));
+    expect(form.get('title')).toEqual('Making music');
+    expect(form.get('subject_tag')).toEqual('Music');
+    expect(JSON.parse(form.get('chapters'))).toEqual([{ number: 1, title: 'Introduction' }, { number: 2, title: 'Activities' }]);
+  });
+
   it('rebuilds a saved chapter into independently playable topics', async () => {
     api.getTextbooks.mockResolvedValue([book]);
     api.getTopics.mockResolvedValue([{ ...topic, name: topic.chapter_title }]);

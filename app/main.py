@@ -9,6 +9,7 @@ from app.db import init_db, using_postgres
 from app.routers.auth import router as auth_router
 from app.routers.children import router as children_router
 from app.routers.curriculum import router as curriculum_router
+from app.routers.chapter_uploads import router as chapter_upload_router
 from app.routers.play import router as play_router
 from app.routers.adaptive import router as adaptive_router
 from app.routers.dashboard import router as dashboard_router
@@ -53,6 +54,7 @@ app.add_middleware(
 app.include_router(auth_router)
 app.include_router(children_router)
 app.include_router(curriculum_router)
+app.include_router(chapter_upload_router)
 app.include_router(play_router)
 app.include_router(adaptive_router)
 app.include_router(dashboard_router)

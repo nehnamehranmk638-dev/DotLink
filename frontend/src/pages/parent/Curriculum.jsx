@@ -2,7 +2,7 @@ import React, { useCallback, useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { animate, createTimeline } from 'animejs';
 import { api, cloudPreview } from '../../api';
-import { AVAILABLE_TAGS } from '../../utils/subjectFolders';
+import UploadDetails from './UploadDetails';
 import './Curriculum.css';
 
 function pageRange(start, end) {
@@ -34,9 +34,7 @@ export default function Curriculum() {
   const lastUpload = useRef(null);
 
   // Upload & Tag State
-  const [pdfFile, setPdfFile] = useState(null);
-  const [tag, setTag] = useState('Maths');
-  const [grade, setGrade] = useState(activeChild?.grade || 4);
+  const [pdfFiles, setPdfFiles] = useState([]);
   const [showTagUI, setShowTagUI] = useState(false);
   const [isAnimating, setIsAnimating] = useState(false);
   const [isDragging, setIsDragging] = useState(false);
@@ -72,17 +70,16 @@ export default function Curriculum() {
         if (!kids?.length) return;
         api.setActiveChild(kids[0]);
         setActiveChild(kids[0]);
-        setGrade(kids[0].grade || 4);
       }).catch(err => setErrorMessage(err.message));
     }
   }, [loadBooks]);
 
-  const handleSelectTextbook = async (tb) => {
+  const handleSelectTextbook = async (tb, expanded = { 1: true }) => {
     const request = ++selection.current;
     const cached = lastUpload.current?.id === tb.id ? lastUpload.current.topics : null;
     setBookId(tb.id);
     setTopics(cached || []);
-    setExpandedChapters({ 1: true });
+    setExpandedChapters(expanded);
     setLoadingTopics(!cached);
     setTopicError('');
     try {
@@ -100,10 +97,17 @@ export default function Curriculum() {
   };
 
   // Play Upload Animation upon File Selection
-  const triggerUploadAnimation = (file) => {
-    if (isAnimating) return;
+  const selectFiles = (selection) => {
+    if (isAnimating || loadingAction || showTagUI) return;
+    const files = Array.from(selection || []);
+    if (!files.length) return;
+    if (files.some(file => file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf'))) {
+      setErrorMessage('Choose a textbook PDF or one or more chapter PDFs.');
+      return;
+    }
     setIsAnimating(true);
-    setPdfFile(file);
+    setPdfFiles(files);
+    setStatusMessage('');
     setErrorMessage('');
 
     // Reset anime element values
@@ -172,73 +176,46 @@ export default function Curriculum() {
       }, '-=100');
   };
 
-  const handleFileChange = (e) => {
-    const file = e.target.files && e.target.files[0];
-    if (file) {
-      if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
-        setErrorMessage('Please choose a valid PDF textbook document.');
-        return;
-      }
-      triggerUploadAnimation(file);
-    }
-  };
-
   const handleDrop = (e) => {
     e.preventDefault();
     setIsDragging(false);
-    const file = e.dataTransfer.files && e.dataTransfer.files[0];
-    if (file) {
-      if (file.type !== 'application/pdf' && !file.name.toLowerCase().endsWith('.pdf')) {
-        setErrorMessage('Please choose a valid PDF textbook document.');
-        return;
-      }
-      triggerUploadAnimation(file);
-    }
+    selectFiles(e.dataTransfer.files);
   };
 
-  const handleSaveTagAndProcess = async () => {
-    if (!tag.trim()) {
-      setErrorMessage('Please select or type a subject tag!');
-      return;
-    }
-    if (!pdfFile) {
-      setErrorMessage('No PDF file selected.');
-      return;
-    }
-
+  const handleUpload = async (formData) => {
+    const chapters = formData.has('chapters');
     setLoadingAction(true);
-    setStatusMessage('Reading the textbook and identifying chapters and topics…');
+    setStatusMessage(chapters ? 'Reading your chapters and finding topics…' : 'Reading the textbook and identifying chapters and topics…');
     setErrorMessage('');
 
     try {
-      const formData = new FormData();
-      formData.append('file', pdfFile);
-      formData.append('subject_tag', tag.trim());
-      formData.append('grade', grade || activeChild?.grade || 4);
-
       const res = await api.uploadAndChunkTextbook(formData);
-      setStatusMessage(outlineMessage(res));
+      setStatusMessage(chapters
+        ? `Added ${pdfFiles.length} ${pdfFiles.length === 1 ? 'chapter' : 'chapters'} to ${res.title}. ${res.topics.length} ${res.topics.length === 1 ? 'topic' : 'topics'} ready.`
+        : outlineMessage(res));
 
       // Open the new upload immediately even if the book list refresh fails.
       const uploadedBook = {
         id: res.textbook_id,
         title: res.title,
-        subject_tag: res.subject_tag || tag.trim(),
-        grade: Number(grade || activeChild?.grade || 4)
+        subject_tag: res.subject_tag || formData.get('subject_tag'),
+        grade: Number(formData.get('grade'))
       };
       lastUpload.current = { ...uploadedBook, topics: res.topics || [] };
       setTextbooks((books) => [uploadedBook, ...books.filter((book) => book.id !== uploadedBook.id)]);
-      selection.current++;
-      setBookId(uploadedBook.id);
-      setTopics(res.topics || []);
-      setExpandedChapters(Object.fromEntries((res.topics || []).map(t => [t.chapter_number || 1, true])));
-      setTopicError('');
-      setLoadingTopics(false);
-
-      // Reset upload card for subsequent uploads
+      const expanded = Object.fromEntries((res.topics || []).map(t => [t.chapter_number || 1, true]));
       resetUploadCard();
-
-      await loadBooks();
+      if (formData.has('textbook_id')) {
+        await Promise.all([handleSelectTextbook(uploadedBook, expanded), loadBooks()]);
+      } else {
+        selection.current++;
+        setBookId(uploadedBook.id);
+        setTopics(res.topics || []);
+        setExpandedChapters(expanded);
+        setTopicError('');
+        setLoadingTopics(false);
+        await loadBooks();
+      }
     } catch (err) {
       setStatusMessage('');
       setErrorMessage(err.message || 'Textbook processing failed.');
@@ -249,7 +226,8 @@ export default function Curriculum() {
 
   const resetUploadCard = () => {
     setShowTagUI(false);
-    setPdfFile(null);
+    setPdfFiles([]);
+    setErrorMessage('');
     if (fileInputRef.current) fileInputRef.current.value = '';
     const actionUI = document.getElementById('upload-action-ui');
     if (actionUI) {
@@ -483,8 +461,8 @@ export default function Curriculum() {
             style={{
               background: '#ffffff',
               width: '100%',
-              maxWidth: '480px',
-              padding: '44px 36px',
+              maxWidth: showTagUI ? '540px' : '480px',
+              padding: showTagUI ? '24px clamp(14px, 4vw, 32px) 30px' : '44px 36px',
               border: '8px solid #cca9ef',
               borderRadius: '28px',
               boxShadow: isDragging ? '0 15px 30px rgba(106, 154, 115, 0.35)' : '0 10px 24px rgba(0, 0, 0, 0.1)',
@@ -505,12 +483,14 @@ export default function Curriculum() {
               aria-label="Textbook PDF"
               accept=".pdf"
               style={{ display: 'none' }}
-              onChange={handleFileChange}
+              multiple
+              onChange={e => selectFiles(e.target.files)}
             />
 
             {/* Animation Area isolates the moving parts */}
             <div
               className="animation-area"
+              hidden={showTagUI}
               style={{
                 position: 'relative',
                 width: '80px',
@@ -605,9 +585,10 @@ export default function Curriculum() {
             {/* Initial Upload UI */}
             {!showTagUI && (
               <div id="upload-action-ui">
-                <div style={{ color: '#3b2a49', fontSize: '19px', fontWeight: 700, marginBottom: '22px' }}>
-                  {isDragging ? 'Drop PDF textbook right here!' : 'Drag files to upload, or'}
+                <div style={{ color: '#3b2a49', fontSize: '19px', fontWeight: 700, marginBottom: '4px' }}>
+                  {isDragging ? 'Drop your PDFs here!' : 'Upload a lesson'}
                 </div>
+                <p className="upload-note">Drop a full textbook or one or more chapter PDFs here.</p>
                 <button
                   type="button"
                   onClick={() => fileInputRef.current && fileInputRef.current.click()}
@@ -634,136 +615,15 @@ export default function Curriculum() {
                     e.currentTarget.style.boxShadow = '0 5px 0 #4f7757';
                   }}
                 >
-                  {isAnimating ? 'Uploading...' : 'Choose File'}
+                  {isAnimating ? 'Reading…' : 'Choose PDFs'}
                 </button>
               </div>
             )}
 
-            {/* Tag Selection UI (Appears after upload animation completes) */}
-            {showTagUI && (
-              <div id="tag-ui" style={{ opacity: 1 }}>
-                <div style={{ color: '#3b2a49', fontSize: '20px', fontWeight: 800, marginBottom: '10px' }}>
-                  PDF selected. Add a subject tag:
-                </div>
-
-                {pdfFile && (
-                  <div
-                    style={{
-                      display: 'inline-block',
-                      backgroundColor: '#f3e8ff',
-                      color: '#4a315d',
-                      padding: '4px 14px',
-                      borderRadius: '9999px',
-                      fontSize: '13px',
-                      fontWeight: 700,
-                      marginBottom: '16px',
-                      maxWidth: '85%',
-                      overflow: 'hidden',
-                      textOverflow: 'ellipsis',
-                      whiteSpace: 'nowrap'
-                    }}
-                  >
-                    📄 {pdfFile.name}
-                  </div>
-                )}
-
-                <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '12px' }}>
-                  <input
-                    type="text"
-                    value={tag}
-                    onChange={(e) => setTag(e.target.value)}
-                    list="tag-options"
-                    placeholder="Type or pick a tag..."
-                    style={{
-                      width: '88%',
-                      padding: '12px 18px',
-                      border: '2px solid #cca9ef',
-                      borderRadius: '14px',
-                      fontSize: '16px',
-                      fontFamily: 'inherit',
-                      fontWeight: 700,
-                      outline: 'none',
-                      color: '#3b2a49',
-                      backgroundColor: '#faf5ff'
-                    }}
-                  />
-                  <datalist id="tag-options">
-                    {AVAILABLE_TAGS.map((t) => (
-                      <option key={t} value={t} />
-                    ))}
-                  </datalist>
-
-                  {/* Grade Selector */}
-                  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', marginTop: '4px' }}>
-                    <span style={{ fontSize: '14px', fontWeight: 700, color: '#6b7280' }}>Grade:</span>
-                    <select
-                      value={grade}
-                      onChange={(e) => setGrade(Number(e.target.value))}
-                      style={{
-                        padding: '6px 14px',
-                        borderRadius: '10px',
-                        border: '2px solid #cca9ef',
-                        fontWeight: 700,
-                        color: '#3b2a49',
-                        outline: 'none',
-                        cursor: 'pointer'
-                      }}
-                    >
-                      {Array.from({ length: 12 }, (_, index) => index + 1).map((g) => (
-                        <option key={g} value={g}>Grade {g}</option>
-                      ))}
-                    </select>
-                  </div>
-                </div>
-
-                <div style={{ display: 'flex', justifyContent: 'center', gap: '12px', marginTop: '22px' }}>
-                  <button
-                    type="button"
-                    onClick={handleSaveTagAndProcess}
-                    disabled={loadingAction || rebuilding}
-                    style={{
-                      background: '#6a9a73',
-                      color: 'white',
-                      border: 'none',
-                      padding: '12px 36px',
-                      borderRadius: '30px',
-                      fontSize: '17px',
-                      fontWeight: 800,
-                      cursor: loadingAction ? 'wait' : 'pointer',
-                      outline: 'none',
-                      boxShadow: '0 5px 0 #4f7757',
-                      transition: 'background 0.2s, transform 0.1s'
-                    }}
-                    onMouseDown={(e) => {
-                      e.currentTarget.style.transform = 'translateY(4px)';
-                      e.currentTarget.style.boxShadow = '0 1px 0 #4f7757';
-                    }}
-                    onMouseUp={(e) => {
-                      e.currentTarget.style.transform = 'translateY(0)';
-                      e.currentTarget.style.boxShadow = '0 5px 0 #4f7757';
-                    }}
-                  >
-                    {loadingAction ? 'Processing Textbook...' : 'Done'}
-                  </button>
-
-                  <button
-                    type="button"
-                    onClick={resetUploadCard}
-                    disabled={loadingAction}
-                    style={{
-                      background: '#f3f4f6',
-                      color: '#4b5563',
-                      border: '2px solid #e5e7eb',
-                      padding: '12px 20px',
-                      borderRadius: '30px',
-                      fontSize: '15px',
-                      fontWeight: 700,
-                      cursor: 'pointer'
-                    }}
-                  >
-                    Cancel
-                  </button>
-                </div>
+            {pdfFiles.length > 0 && (
+              <div hidden={!showTagUI}>
+                <UploadDetails files={pdfFiles} textbooks={textbooks} initialGrade={activeChild?.grade || 4}
+                  busy={loadingAction || rebuilding} onSave={handleUpload} onCancel={resetUploadCard} />
               </div>
             )}
           </div>

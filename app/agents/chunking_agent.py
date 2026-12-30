@@ -178,10 +178,23 @@ def _structure(content_pages, running_headers, textbook_title, subject_tag):
     return CurriculumHierarchySubmission(subject_tag=subject_tag, chapters=final_chapters), reliable
 
 
-async def plan_textbook(pages, title, subject, grade):
+async def plan_textbook(pages, title, subject, grade, *, fixed_number=None):
     running = find_running_headers_and_footers(pages)
     content = _lesson_pages(pages, running)
-    baseline, labelled = await asyncio.to_thread(_structure, content, running, title, subject)
+    if fixed_number is not None:
+        if not content:
+            raise ValueError("No readable chapter content found.")
+        parts = await asyncio.to_thread(split_sections, content, chapter_title=title, chapter_number=fixed_number)
+        chapter = ChapterChunk(chapter_number=fixed_number, chapter_title=title,
+                               start_page=content[0]["page_number"], end_page=content[-1]["page_number"],
+                               topics=parts)
+        baseline = CurriculumHierarchySubmission(subject_tag=subject, chapters=[chapter])
+        if len(parts) == 1 and chapter.topics[0].word_count <= 90:
+            chapter.topics[0].name = title
+            return baseline, "structure"
+        labelled = True
+    else:
+        baseline, labelled = await asyncio.to_thread(_structure, content, running, title, subject)
     # Plain numbered exercises are weak evidence of a chapter. In the absence of
     # explicit labels allow the model to see the entire sequence, including page 1.
     numbers = [ch.chapter_number for ch in baseline.chapters]
@@ -251,7 +264,32 @@ async def plan_saved_textbook(db, textbook_id, title, subject, grade):
     cursor = await db.execute("""
         SELECT page_number, text FROM source_pages WHERE textbook_id = ? ORDER BY page_number
     """, (textbook_id,))
-    return await plan_textbook(await cursor.fetchall(), title, subject, grade)
+    pages = await cursor.fetchall()
+    files = await db.execute("""SELECT chapter_number, chapter_title, start_page, end_page
+        FROM chapter_files WHERE textbook_id = ? ORDER BY start_page""", (textbook_id,))
+    segments = await files.fetchall()
+    if not segments:
+        return await plan_textbook(pages, title, subject, grade)
+    # A rebuild must respect the parent's chapter boundaries, even if PDFs
+    # were added out of order or after a complete textbook.
+    plans = []
+    original = [p for p in pages if p["page_number"] < segments[0]["start_page"]]
+    if original:
+        plans.append(await plan_textbook(original, title, subject, grade))
+    for part in segments:
+        source = [p for p in pages if part["start_page"] <= p["page_number"] <= part["end_page"]]
+        plans.append(await plan_textbook(source, part["chapter_title"], subject, grade,
+                                         fixed_number=part["chapter_number"]))
+    return combine_plans(plans, subject)
+
+
+def combine_plans(plans, subject):
+    chapters = sorted([ch for outline, _ in plans for ch in outline.chapters], key=lambda ch: ch.chapter_number)
+    if len({ch.chapter_number for ch in chapters}) != len(chapters):
+        raise ValueError("Two chapters have the same number. The current book is unchanged.")
+    methods = {method for _, method in plans}
+    method = next(m for m in ("fallback", "ai", "structure") if m in methods)
+    return CurriculumHierarchySubmission(subject_tag=subject, chapters=chapters), method
 
 async def run_textbook_chunking_agent(
     textbook_id: str,
@@ -261,6 +299,7 @@ async def run_textbook_chunking_agent(
     chapter_number: Optional[int] = None,
     is_fallback_title: bool = False,
     prepared=None,
+    append=False,
 ) -> Dict[str, Any]:
     """
     Executes Agent 1 (Textbook Chunking Agent):
@@ -312,7 +351,11 @@ async def run_textbook_chunking_agent(
     v_row = await cursor_v.fetchone()
     current_max_v = (v_row["max_v"] or 1) if v_row else 1
 
-    if has_approved:
+    if append:
+        # New chapter IDs start at version 1. Never rewrite sibling topics.
+        topic_version = 1
+        initial_status = 'chunked'
+    elif has_approved:
         # Keep existing approved content untouched! Delete only unapproved drafts of this textbook.
         await db.execute("DELETE FROM topics WHERE textbook_id = ? AND status != 'approved' AND (? IS NULL OR chapter_number = ?)", (textbook_id, chapter_number, chapter_number))
         topic_version = current_max_v + 1

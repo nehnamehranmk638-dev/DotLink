@@ -42,6 +42,23 @@ it('requests generation only when missing for the picker and keeps explicit rege
   expect(fetchMock.mock.calls.map(([url]) => new URL(url).search)).toEqual(['?only_if_missing=true', '']);
 });
 
+it('sends suggestions, whole books and batches to separate upload endpoints', async () => {
+  const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+  vi.stubGlobal('fetch', fetchMock);
+  const { api } = await import('./api');
+  const file = new File(['file'], 'unit.pdf');
+  await api.inspectPdf(file);
+  const full = new FormData();
+  full.append('file', file);
+  await api.uploadAndChunkTextbook(full);
+  const batch = new FormData();
+  batch.append('chapters', '[]');
+  await api.uploadAndChunkTextbook(batch);
+  expect(fetchMock.mock.calls.map(([url]) => new URL(url).pathname)).toEqual([
+    '/curriculum/inspect-pdf', '/curriculum/upload-textbook', '/curriculum/upload-chapters'
+  ]);
+});
+
 it('loads child lessons from the configured API and surfaces request errors', async () => {
   vi.stubEnv('VITE_API_URL', 'http://localhost:8001');
   vi.resetModules();

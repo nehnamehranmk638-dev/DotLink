@@ -252,6 +252,10 @@ async def rebuild_topics(id: str, current_topic_id: str, parent: dict = Depends(
         await _check_unused_draft(db, id, current_topic_id)
         prepared = await plan_saved_textbook(db, id, book["title"], book["subject_tag"], book["grade"])
         # Inference can take time. Recheck under the write lock before replacing drafts.
+        await lock_for_update(db, "SELECT id FROM textbooks WHERE id = ?", (id,))
+        latest = await verify_textbook_ownership(id, parent["id"], db)
+        if latest["page_count"] != book["page_count"]:
+            raise HTTPException(409, "New chapters were added. Reload this book before rebuilding.")
         await lock_for_update(db, "SELECT id FROM topics WHERE textbook_id = ? ORDER BY id", (id,))
         topics = await _check_unused_draft(db, id, current_topic_id)
         return await run_textbook_chunking_agent(

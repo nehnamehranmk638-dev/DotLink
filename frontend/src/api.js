@@ -128,8 +128,19 @@ export const api = {
   },
 
   // Curriculum & Textbooks
+  async inspectPdf(file, signal) {
+    const form = new FormData();
+    form.append('file', file);
+    const res = await request('/curriculum/inspect-pdf', {
+      method: 'POST', headers: getAuthHeader(), body: form, signal
+    });
+    if (!res.ok) throw new Error('Enter the PDF details manually.');
+    return res.json();
+  },
+
   async uploadAndChunkTextbook(formData) {
-    const res = await request(`/curriculum/upload-textbook`, {
+    const endpoint = formData.has('chapters') ? 'upload-chapters' : 'upload-textbook';
+    const res = await request(`/curriculum/${endpoint}`, {
       method: 'POST',
       headers: { ...getAuthHeader() },
       body: formData

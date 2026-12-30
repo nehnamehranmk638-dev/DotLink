@@ -152,6 +152,18 @@ CREATE TABLE IF NOT EXISTS textbook_files (
     content BYTEA NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS chapter_files (
+    textbook_id TEXT NOT NULL REFERENCES textbooks(id) ON DELETE CASCADE,
+    chapter_number INTEGER NOT NULL,
+    chapter_title TEXT NOT NULL,
+    start_page INTEGER NOT NULL,
+    end_page INTEGER NOT NULL,
+    fingerprint TEXT NOT NULL,
+    content BYTEA NOT NULL,
+    PRIMARY KEY (textbook_id, chapter_number),
+    UNIQUE (textbook_id, fingerprint)
+);
+
 -- Keep legacy rows with invalid foreign keys separate from live lessons.
 CREATE TABLE IF NOT EXISTS migration_recovery (
     source_table TEXT NOT NULL,
@@ -191,4 +203,5 @@ ALTER TABLE dotlink.attempts ENABLE ROW LEVEL SECURITY;
 ALTER TABLE dotlink.quiz_submissions ENABLE ROW LEVEL SECURITY;
 ALTER TABLE dotlink.idle_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE dotlink.textbook_files ENABLE ROW LEVEL SECURITY;
+ALTER TABLE dotlink.chapter_files ENABLE ROW LEVEL SECURITY;
 ALTER TABLE dotlink.migration_recovery ENABLE ROW LEVEL SECURITY;

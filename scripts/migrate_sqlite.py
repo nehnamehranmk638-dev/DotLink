@@ -103,6 +103,11 @@ def migrate(database, storage, url):
                 totals["active_rows"] += len(rows)
             _copy_rows(target, "migration_recovery", recovery, ("source_table", "source_id"))
             totals["recovery_copies"] = len(recovery)
+            if source.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='chapter_files'").fetchone():
+                for chapter in source.execute("SELECT * FROM chapter_files"):
+                    if chapter["textbook_id"] in imported["textbooks"]:
+                        _copy_rows(target, "chapter_files", [dict(chapter)], ("textbook_id", "chapter_number"))
+                        totals["pdfs"] += 1
             for book in source.execute("SELECT id,storage_path FROM textbooks WHERE storage_path IS NOT NULL"):
                 if book["id"] not in imported["textbooks"]:
                     continue
