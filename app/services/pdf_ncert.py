@@ -142,6 +142,21 @@ def is_toc_page_text(text: str) -> bool:
             return True
     return False
 
+def restore_heading_spacing(title, pages):
+    """Use a repeated running title to repair spacing/case from decorative type."""
+    compact = "".join(title.split()).casefold()
+    if len(compact) < 5:
+        return title
+    matches = {}
+    for page in pages:
+        for line in _page_text(page).splitlines()[:4]:
+            candidate = " ".join(line.split())
+            if "".join(candidate.split()).casefold() == compact:
+                matches[candidate] = matches.get(candidate, 0) + 1
+                break
+    return next((name for name, count in matches.items() if count >= 2), title)
+
+
 def extract_metadata_from_pages(pages: List[Dict[str, Any]], filename: str = "") -> Dict[str, Any]:
     """
     Extracts textbook title, chapter heading, grade, and subject from document content.
@@ -271,7 +286,7 @@ def extract_metadata_from_pages(pages: List[Dict[str, Any]], filename: str = "")
         detected_title = re.sub(r'[:\s#*_\-]+$', '', detected_title).strip()
 
     return {
-        "detected_title": detected_title,
+        "detected_title": restore_heading_spacing(detected_title, pages) if detected_title else None,
         "detected_chapter_number": detected_chapter_num,
         "detected_grade": detected_grade,
         "detected_subject": detected_subject,

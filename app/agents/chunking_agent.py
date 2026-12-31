@@ -11,7 +11,13 @@ from app.agents.loop import log_agent_step
 from app.agents.semantic_outline import infer_chapters
 from app.agents.tools import split_sections, count_words
 from app.agents.topic_source import get_topic_pages
-from app.services.pdf_ncert import find_running_headers_and_footers, is_toc_page_text
+from app.services.pdf_ncert import find_running_headers_and_footers, is_toc_page_text, restore_heading_spacing
+
+
+_PRINT_MARK = re.compile(
+    r"(?:^|\s)\S*\.indd(?:\s|$)|^reprint(?:ed)?\s+(?:19|20)\d\d\b|"
+    r"^\d{1,2}[-/]\w{2,9}[-/]\d{2,4}\s+\d{1,2}:\d\d:\d\d\b", re.I
+)
 
 def _lesson_pages(pages, running):
     """Strip navigation at page edges without dropping numbers from tables or examples."""
@@ -20,11 +26,13 @@ def _lesson_pages(pages, running):
     for page in pages:
         if is_toc_page_text(page["text"]):
             continue
-        lines = page["text"].strip().splitlines()
+        lines = [line for line in page["text"].strip().splitlines() if not _PRINT_MARK.search(line.strip())]
         cleaned = []
         for index, line in enumerate(lines):
             norm = " ".join(line.lower().split())
             if index < 3 or index >= len(lines) - 3:
+                if re.fullmatch(r"\d+\s+.{1,60}\b(?:grade|class)\s+\d+", norm):
+                    continue
                 if norm == "back to contents" or re.fullmatch(r"page\s+\d+(?:\s+of\s+\d+)?", norm):
                     continue
                 if norm == str(page["page_number"]) and (not cleaned or index == len(lines) - 1):
@@ -33,6 +41,7 @@ def _lesson_pages(pages, running):
                     continue
             cleaned.append(line)
         text = "\n".join(cleaned).strip()
+        text = re.sub(r"(?im)^note\s+to\s+the\s+teacher\b", "Note to the teacher", text)
         if re.match(r"^(?:answer keys?|answers to exercises|solutions to exercises|glossary)\s*:?\s*(?:\n|$)", text, re.I):
             in_answers = True
         if in_answers:
@@ -72,6 +81,7 @@ def _structure(content_pages, running_headers, textbook_title, subject_tag):
         for page in content_pages
     ]
     has_chapter_labels = any(label_counts)
+    compact_headers = {"".join(h.split()).casefold() for h in running_headers}
 
     detected_chapters = []
 
@@ -107,7 +117,7 @@ def _structure(content_pages, running_headers, textbook_title, subject_tag):
                         break
                 chap_match = (c_num, c_title or f"Chapter {c_num}")
                 break
-            elif nm and not has_chapter_labels:
+            elif nm and (not has_chapter_labels or "".join(nm.group(2).split()).casefold() in compact_headers):
                 c_num = int(nm.group(1))
                 c_title = nm.group(2).strip()
                 # Check if this could be a chapter start
@@ -159,6 +169,7 @@ def _structure(content_pages, running_headers, textbook_title, subject_tag):
     # Pass 2: Partition each chapter into sub-topics using content-aware split_sections
     for c in detected_chapters:
         c_pages = [p for p in content_pages if c['start_page'] <= p['page_number'] <= c['end_page']]
+        c['chapter_title'] = restore_heading_spacing(c['chapter_title'], c_pages)
         section_topics = split_sections(c_pages, chapter_title=c['chapter_title'], chapter_number=c['chapter_number'])
         c['topics'] = section_topics
 
@@ -184,6 +195,7 @@ async def plan_textbook(pages, title, subject, grade, *, fixed_number=None):
     if fixed_number is not None:
         if not content:
             raise ValueError("No readable chapter content found.")
+        title = restore_heading_spacing(title, content)
         parts = await asyncio.to_thread(split_sections, content, chapter_title=title, chapter_number=fixed_number)
         chapter = ChapterChunk(chapter_number=fixed_number, chapter_title=title,
                                start_page=content[0]["page_number"], end_page=content[-1]["page_number"],

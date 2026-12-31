@@ -254,18 +254,6 @@ export default function Curriculum() {
     }
   };
 
-  const handleGenerateLesson = async (topicId) => {
-    const request = selection.current;
-    try {
-      setStatusMessage('Starting Agent 2 (Lesson & Revision) and Agent 3 (Quiz & Retest) in background...');
-      await api.generateLesson(topicId);
-      if (request !== selection.current) return;
-      setTopics(current => current.map(t => t.id === topicId ? { ...t, status: 'generating' } : t));
-    } catch (err) {
-      if (request === selection.current) setErrorMessage(err.message);
-    }
-  };
-
   // Follow generation only in the open book, including when a parent returns to it.
   useEffect(() => {
     if (!bookId || !topics.some(t => t.status === 'generating')) return;
@@ -889,26 +877,7 @@ export default function Curriculum() {
                                         >
                                           ⚙️ Generating...
                                         </button>
-                                      ) : cloudPreview ? null : (
-                                        <button
-                                          type="button"
-                                          onClick={() => handleGenerateLesson(t.id)}
-                                          disabled={rebuilding}
-                                          style={{
-                                            backgroundColor: '#6a9a73',
-                                            color: '#ffffff',
-                                            fontWeight: 700,
-                                            fontSize: '14px',
-                                            padding: '8px 18px',
-                                            borderRadius: '9999px',
-                                            border: 'none',
-                                            cursor: 'pointer',
-                                            boxShadow: '0 3px 0 #4f7757'
-                                          }}
-                                        >
-                                          ✨ Generate Lesson & Quiz
-                                        </button>
-                                      )}
+                                      ) : null}
 
                                       <button
                                         type="button"

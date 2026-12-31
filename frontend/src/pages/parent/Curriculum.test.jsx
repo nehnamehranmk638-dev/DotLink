@@ -164,7 +164,8 @@ describe('Curriculum upload results', () => {
     expect(await screen.findByText('Topic 1.1: Circles')).toBeInTheDocument();
     expect(screen.getByText('Topic 1.2: Squares')).toBeInTheDocument();
     expect(api.rebuildTopics).toHaveBeenCalledWith(book.id, topic.id);
-    expect(screen.getAllByRole('button', { name: /Generate Lesson/ })).toHaveLength(2);
+    expect(screen.queryByRole('button', { name: /Generate Lesson/ })).not.toBeInTheDocument();
+    expect(screen.getAllByRole('button', { name: /View Agent Steps/ })).toHaveLength(2);
   });
 
   it('displays generated status and ready to play without review step', async () => {

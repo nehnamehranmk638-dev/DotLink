@@ -348,9 +348,9 @@ def test_short_single_activity_worksheet_stays_one_topic():
     assert t["decision_trace"] == "Chapter is short, kept as one topic"
 
 # -----------------------------------------------------------------------------
-# 8. Bug 2: (b) Short chapter with multiple pedagogical activity types splits into sub-topics
+# Short activities are practice within a learning goal, not one lesson per label.
 # -----------------------------------------------------------------------------
-def test_short_chapter_with_multiple_pedagogical_activities_splits_into_subtopics():
+def test_short_chapter_groups_related_pedagogical_activities():
     # 8-page chapter modelled after Santoor Grade 4 "Together We Can"
     pages = [
         {"page_number": 1, "text": "Together We Can\nPoem: Two little birds sitting in a tree, singing sweet songs for you and me. Together they build a nest with straw and leaves."},
@@ -363,15 +363,10 @@ def test_short_chapter_with_multiple_pedagogical_activities_splits_into_subtopic
         {"page_number": 8, "text": "Worked Example: Model Presentation Steps\nStep 1: Explain your nest design. Step 2: List the natural materials used. Step 3: Present proudly."}
     ]
     topics = split_sections(pages, chapter_title="Together We Can", chapter_number=1)
-    # Must produce distinct sub-topics for the distinct activities
-    assert len(topics) >= 5, f"Expected multiple sub-topics, got {len(topics)}"
-    
-    # Check that pedagogical activity markers appear in the sub-topic names and rules
-    topic_names = [t["name"] for t in topics]
-    assert any("Recite" in name for name in topic_names)
-    assert any("Think" in name for name in topic_names)
-    assert any("Speak" in name for name in topic_names)
-    assert any("Write" in name or "Learn" in name for name in topic_names)
+    assert 1 <= len(topics) <= 2
+    assert all(not t["name"].startswith("Let us") for t in topics)
+    assert all(label in topics[0]["text"] for label in ("Let us Recite", "Let us Think", "Let us Speak"))
+    assert [p["page_number"] for t in topics for p in t["source_pages"]] == list(range(1, 9))
 
     # Verify atomic worked example was preserved intact
     we_topics = [t for t in topics if "Worked Example" in t["text"]]
@@ -382,7 +377,7 @@ def test_short_chapter_with_multiple_pedagogical_activities_splits_into_subtopic
     # Verify boundary rules recorded in decision_trace
     for t in topics:
         assert len(t["decision_trace"]) > 0
-        assert "pedagogical_marker" in t["decision_trace"] or "heading" in t["decision_trace"].lower() or "activity" in t["decision_trace"].lower() or "topic" in t["decision_trace"].lower()
+        assert "learning goal" in t["decision_trace"] or "one topic" in t["decision_trace"]
 
 # -----------------------------------------------------------------------------
 # 9. Bug 2: (c) Simulated full textbook with 10+ chapters produces 10+ separate chapter entries

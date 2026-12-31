@@ -128,7 +128,7 @@ def is_example_or_worked_problem(line: str) -> bool:
 def is_heading_line(line: str) -> bool:
     """Detects whether a line represents a heading or sub-heading."""
     clean = line.strip()
-    if not clean or len(clean) > 75 or clean.endswith('.'):
+    if not clean or len(clean) > 75 or clean.endswith('.') or not usable_topic_name(clean):
         return False
     # Explicit heading patterns
     if re.search(r'^(?:Chapter|Unit|Lesson|Topic|Section)\s*\d+', clean, re.IGNORECASE):
@@ -153,8 +153,73 @@ _SECTION_NUMBER = re.compile(
 )
 _SUPPORT_HEADING = re.compile(
     r"^(?:worked examples?|examples?|key points?|try it|practice|exercises?|questions?|"
-    r"answers?|solutions?|summary|review|steps?|back to contents|chapter|unit|lesson)\b", re.I
+    r"answers?|solutions?|summary|review|steps?|materials required|note to the teacher|"
+    r"back to contents|chapter|unit|lesson)\b", re.I
 )
+
+def usable_topic_name(title):
+    """Reject typesetting debris, empty labels and fragments made only of connectors."""
+    if re.search(r"\b(?:indd|reprint\s+\d{4})\b|\d{1,2}:\d{2}:\d{2}", title, re.I):
+        return False
+    words = re.findall(r"[^\W\d_]+", title.casefold())
+    return any(w not in {"of", "a", "an", "the", "to", "with", "for", "and", "in", "or"} for w in words)
+
+
+_ACTIVITY_GOALS = {
+    "reading": re.compile(r"^(?:let us|let['’]s) (?:read|recite|sing|speak|talk|think|listen)\b", re.I),
+    "language": re.compile(r"^(?:(?:let us|let['’]s) learn|word (?:power|fun|building))\b", re.I),
+    "practice": re.compile(r"^(?:let us|let['’]s) (?:write|do|play)\b", re.I),
+}
+
+
+def activity_goal(line):
+    return next((goal for goal, pattern in _ACTIVITY_GOALS.items() if pattern.match(line)), None)
+
+
+def _activity_sections(blocks, chapter_title):
+    """Keep connected prompts together. An activity label alone is not a lesson."""
+    groups = []
+    for block in blocks:
+        goal = activity_goal(block["heading"]) if block["kind"] == "activity" else None
+        if not groups or (goal and groups[-1]["goal"] and goal != groups[-1]["goal"]):
+            groups.append({"goal": goal, "paragraphs": [], "words": 0, "kind": "activity"})
+        group = groups[-1]
+        group["goal"] = goal or group["goal"]
+        group["paragraphs"].extend(block["paragraphs"])
+        group["words"] += block["words"]
+
+    # A few lines of practice belong with their neighbours. Keep the stronger
+    # goal as the title and preserve every fragment in its original order.
+    while len(groups) > 1:
+        index = min(range(len(groups)), key=lambda i: groups[i]["words"])
+        if groups[index]["words"] >= 65:
+            break
+        left = max(0, index - 1)
+        a, b = groups[left:left + 2]
+        a["goal"] = max((a, b), key=lambda g: g["words"])["goal"]
+        a["paragraphs"].extend(b["paragraphs"])
+        a["words"] += b["words"]
+        del groups[left + 1]
+    if len(groups) < 2:
+        return []
+    for group in groups:
+        text = " ".join(p["text"] for p in group["paragraphs"]).casefold()
+        if group["goal"] == "reading":
+            name = f"Reading and Discussing {chapter_title}" if "speak" in text or "discuss" in text else f"Understanding {chapter_title}"
+        elif group["goal"] == "language":
+            if "preposition" in text:
+                name = "Vocabulary and Prepositions"
+            elif re.search(r"\b(vocabulary|words?|grammar|spelling)\b", text):
+                name = "Vocabulary and Word Practice"
+            else:
+                name = f"Key Ideas in {chapter_title}"
+        else:
+            if "write" in text:
+                name = "Writing and Creative Activities" if re.search(r"\b(create|project|draw|make)\b", text) else "Writing Practice"
+            else:
+                name = "Practical Activities"
+        group.update(heading=name, rule="Grouped related activities around one learning goal")
+    return groups
 
 
 def _section_title(line, chapter_number):
@@ -165,7 +230,7 @@ def _section_title(line, chapter_number):
     if not match:
         return None
     name = match["title"].strip(" :")
-    if len(name) < 2 or not any(c.isalpha() for c in name):
+    if len(name) < 2 or not usable_topic_name(name):
         return None
     if match["chapter"] and (
         int(match["chapter"]) != chapter_number or name[0].islower() or re.search(r"[=+<>]", name)
@@ -183,11 +248,11 @@ def _section_blocks(blocks, chapter_title):
         starts = []
         for i, block in enumerate(blocks):
             name = block["heading"]
-            if block["kind"] == "activity":
-                starts.append(i)
-            elif (block["kind"] == "heading" and name.casefold() != chapter_title.casefold()
+            if (block["kind"] == "heading" and name.casefold() != chapter_title.casefold()
                   and not _SUPPORT_HEADING.match(name) and block["words"] >= 25):
                 starts.append(i)
+        if len(starts) < 2:
+            return _activity_sections(blocks, chapter_title)
 
     # Repeated headers on continuation pages and empty headings are not new lessons.
     sections = []
@@ -316,11 +381,32 @@ def split_sections(pages, chapter_title="", chapter_number=1):
                         })
                 lines = []
 
-        for raw in page["text"].splitlines():
+        # Some PDFs extract a floating activity banner *after* its exercise.
+        # Start at the prompt, retaining the banner and the original text order.
+        page_lines = page["text"].splitlines()
+        prompts = {}
+        prompt = None
+        for index, raw in enumerate(page_lines):
+            label = raw.strip()
+            if re.match(r"^A[.)]\s+", label):
+                prompt = index
+            elif activity_goal(label):
+                if prompt is not None and index > prompt and not page_lines[index - 1].strip().startswith("Let us"):
+                    prompts[prompt] = label
+                prompt = None
+        for index, raw in enumerate(page_lines):
             line = raw.strip()
             section_title = _section_title(line, chapter_number)
             if not line:
                 flush_paragraph()
+            elif index in prompts:
+                flush_paragraph()
+                flush_block()
+                current_heading = prompts[index]
+                current_rule = "Activity prompt before its printed heading"
+                kind = "activity"
+                example = False
+                lines.append(line)
             elif section_title:
                 flush_paragraph()
                 flush_block()

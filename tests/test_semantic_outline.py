@@ -114,6 +114,49 @@ async def test_provider_timeout_keeps_the_textbook_usable(provider):
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("number", [1, None])
+async def test_activity_chapter_groups_goals_and_keeps_shared_page_content_separate(provider, number):
+    pages = [
+        "1  Wind y  Days\n" + "A poem about gusts and breezes. " * 16 + "\nLet us Recite\nUnit 1: Weather",
+        "2 Reader Grade 4\nLet us Think\n" + "Explain what happens to a kite. " * 8,
+        "3\nWindy Days\nLet us Speak\nDiscuss the breeze.\nNote\nto the\nTeacher\n"
+        "Read slowly.\nA. Find the matching words.\nLet us Learn\n" + "Use the words in a sentence. " * 18,
+        "4 Reader Grade 4\n" + "Practise the new vocabulary. " * 10,
+        "5\nWindy Days\n" + "Fill each space with a preposition. " * 10,
+        "6 Reader Grade 4\nA. Write about flying a kite.\n" + "Describe the shapes and colours. " * 15 + "\nLet us Write",
+        "7\nWindy Days\nLet us Do\nMaterials required:\n" + "Make a kite using paper. " * 12,
+        "8 Reader Grade 4\nFold and decorate it.",
+    ]
+    source = [{"page_number": n, "text": f"{text}\nChapter 1.indd   {n} 13-Mar-25 11:58:56 AM\nReprint 2026-27"}
+              for n, text in enumerate(pages, 1)]
+    provider.side_effect = TimeoutError()
+    result, method = await plan_textbook(source, "WindY Days" if number else "Reader", "English", 4, fixed_number=number)
+    assert method == "fallback"
+    chapter, = result.chapters
+    assert chapter.chapter_title == "Windy Days"
+    reading, words, writing = chapter.topics
+    assert [(t.start_page, t.end_page) for t in chapter.topics] == [(1, 3), (3, 5), (6, 8)]
+    assert "Discuss the breeze" in reading.text and "matching words" not in reading.text
+    assert "matching words" in words.text and "Write about" not in words.text
+    assert "Write about" in writing.text and "Fold and decorate" in writing.text
+    assert all(".indd" not in t.text and "Reprint" not in t.text for t in chapter.topics)
+
+
+@pytest.mark.asyncio
+async def test_ai_cannot_turn_each_activity_into_a_micro_lesson(provider):
+    prompts = ["Let us Read", "Let us Speak", "Let us Think", "Let us Write"]
+    pages = [{"page_number": i, "text": prompt + "\n" + " ".join(["word"] * 30) + "."}
+             for i, prompt in enumerate(prompts, 1)]
+    provider.return_value = {"starts": [boundary(i, "", f"Discussion {i}", prompt)
+                                        for i, prompt in enumerate(prompts, 1)]}
+    result, method = await plan_textbook(pages, "Windy Days", "English", 4, fixed_number=1)
+    provider.assert_awaited_once()
+    assert method == "fallback"
+    assert len(result.chapters[0].topics) == 1
+    assert all(prompt in result.chapters[0].topics[0].text for prompt in prompts)
+
+
+@pytest.mark.asyncio
 async def test_scanned_page_is_transcribed_before_planning(provider, monkeypatch):
     scan = io.BytesIO()
     Image.new("RGB", (180, 240), "white").save(scan, format="PDF")

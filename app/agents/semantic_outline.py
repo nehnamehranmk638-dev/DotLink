@@ -9,7 +9,7 @@ from dataclasses import dataclass
 import httpx
 from pydantic import BaseModel, ConfigDict, Field
 
-from app.agents.tools import count_words, is_example_or_worked_problem
+from app.agents.tools import activity_goal, count_words, is_example_or_worked_problem, usable_topic_name
 from app.config import settings
 from app.models.schemas import ChapterChunk, SubTopicChunk
 from app.services.llm import llm_service
@@ -52,6 +52,9 @@ all its topics. Then group related sentences into teachable topics. Stages of on
 individual facts and steps of a calculation belong together. A short single idea can stand alone.
 Keep prerequisites, worked examples, steps, diagrams and exercises with their concept. Respect
 the subject's structure. Do not split a story, proof or experiment just because a page ends.
+Activity banners, teacher notes and project materials are not topics. Keep reading, recitation
+and discussion of the same text together. Group practice by what the learner will understand
+or be able to do. Never use page headers, print timestamps or instructions as lesson titles.
 Avoid tiny fragments. Only use technical terms found in the text. Do not invent content or
 use generic numbered labels. Use short specific titles and one factual sentence per summary.
 Avoid repeating titles in the summary. Honor printed chapters and numbered sections when present.
@@ -111,6 +114,8 @@ def _read_starts(response, passages, start, end, fixed_chapter):
         raise ValueError("Outline omitted the opening passage")
     previous = start
     for item in starts:
+        if not usable_topic_name(item.topic) or activity_goal(item.topic):
+            raise ValueError("Use a specific learning goal instead of an activity label or fragment")
         if not previous < item.block <= end:
             raise ValueError("Invalid or unordered passage")
         previous = item.block
@@ -237,7 +242,17 @@ async def infer_chapters(pages, subject, grade, fixed_chapter="", first_number=1
     try:
         starts = await _infer(passages, subject, grade, fixed_chapter)
         starts = _limit_topic_size(passages, starts, grade)
-        return _chapters(passages, starts, first_number)
+        chapters = _chapters(passages, starts, first_number)
+        for chapter in chapters:
+            # Multiple activity banners often induce a separate tiny lesson per
+            # exercise. Prefer the verified local plan if this recurs after inference.
+            topics = chapter.topics
+            if len(topics) < 3:
+                continue
+            labels = sum(bool(activity_goal(line.strip())) for topic in topics for line in topic.text.splitlines())
+            if labels >= 2 and sum(t.word_count for t in topics) < len(topics) * (65 + 10 * grade):
+                return []
+        return chapters
     except (httpx.HTTPError, TimeoutError, RuntimeError, ValueError, KeyError, TypeError, IndexError) as error:
         # Provider errors can contain keys or source text. Only log the exception type.
         logger.warning("Semantic outline unavailable (%s)", type(error).__name__)
