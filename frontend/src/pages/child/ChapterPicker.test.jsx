@@ -11,6 +11,10 @@ const topic = { chapter_number: 1, chapter_title: 'Big Numbers', topic_number: 1
   id: 'first-id', status: 'approved', version: 1 };
 const second = { ...topic, topic_number: 2, name: 'Place value', id: 'second-id' };
 const adding = { ...topic, id: 'fourth', name: 'Adding', chapter_number: 2, chapter_title: 'Addition', status: 'chunked' };
+const progress = [
+  { ...topic, is_mastered: true, is_unlocked: true },
+  { ...second, is_unlocked: true, study_progress: 50, focus_seconds: 180, has_active_session: true },
+];
 
 beforeEach(() => {
   vi.spyOn(api, 'getActiveChild').mockReturnValue(learner);
@@ -19,14 +23,12 @@ beforeEach(() => {
     { ...maths, id: 'other', title: 'Fractions', subject_tag: ' MATHS ', grade: 5 },
     { ...maths, id: 'science', title: 'Planets', subject_tag: 'Space Science' },
   ]);
-  vi.spyOn(api, 'getTopics').mockResolvedValue([
+  vi.spyOn(api, 'getTopics').mockResolvedValue([]);
+  vi.spyOn(api, 'getPlayTopics').mockResolvedValue({ topics: [] });
+  vi.spyOn(api, 'getBookTopics').mockResolvedValue({ outline: [
     second, topic, { ...topic, id: 'third', name: 'Rounding', topic_number: 3, status: 'chunked' },
     adding,
-  ]);
-  vi.spyOn(api, 'getPlayTopics').mockResolvedValue({ topics: [
-    { ...topic, is_mastered: true, is_unlocked: true },
-    { ...second, is_unlocked: true, study_progress: 50, focus_seconds: 180, has_active_session: true },
-  ] });
+  ], topics: progress });
   vi.spyOn(api, 'startOrResumeSession').mockResolvedValue({ session_id: 'saved-session' });
   vi.spyOn(api, 'generateLesson').mockResolvedValue({ status: 'generating' });
 });
@@ -71,7 +73,7 @@ it('deletes only the confirmed book from a subject without opening it', async ()
   expect(dialog).toHaveTextContent(/all learners/i);
   await choose('Cancel');
   expect(remove).not.toHaveBeenCalled();
-  expect(api.getTopics).not.toHaveBeenCalled();
+  expect(api.getBookTopics).not.toHaveBeenCalled();
   openTrash('textbook');
   api.getTextbooks.mockResolvedValue([{ ...maths, title: 'Fractions', id: 'other' }]);
   await choose('Delete permanently');
@@ -104,22 +106,22 @@ it('retries a chapter deletion and keeps sibling progress and the book', async (
   await choose('Delete permanently');
   expect(await screen.findByRole('alert')).toHaveTextContent('Lesson in progress');
   expect(screen.getByRole('button', { name: /Addition/ })).toBeInTheDocument();
-  api.getTopics.mockResolvedValue([topic, second, { ...topic, id: 'third', topic_number: 3 }]);
+  api.getBookTopics.mockResolvedValue({ outline: [topic, second, { ...topic, id: 'third', topic_number: 3 }], topics: progress });
   await choose('Delete permanently');
   expect(await screen.findByRole('status')).toHaveTextContent(/Deleted.*Addition/);
   expect(remove).toHaveBeenCalledWith(maths.id, 2, adding.id);
   expect(deleteBook).not.toHaveBeenCalled();
   expect(screen.queryByRole('button', { name: /Addition/ })).not.toBeInTheDocument();
-  expect(screen.getByRole('progressbar', { name: 'Chapter 1 progress' })).toHaveAttribute('aria-valuenow', '50');
+  expect(await screen.findByRole('progressbar', { name: 'Chapter 1 progress' })).toHaveAttribute('aria-valuenow', '50');
 });
 
 it('leaves an empty book after the last chapter is deleted', async () => {
-  api.getTopics.mockResolvedValue([topic]);
+  api.getBookTopics.mockResolvedValue({ outline: [topic], topics: progress });
   vi.spyOn(api, 'deleteChapter').mockResolvedValue({ deleted: 1 });
   await openBook();
   await screen.findByRole('group', { name: 'Chapters' });
   openTrash('chapter');
-  api.getTopics.mockResolvedValue([]);
+  api.getBookTopics.mockResolvedValue({ outline: [], topics: [] });
   await choose('Delete permanently');
   expect(await screen.findByText(/No chapters have been added/)).toBeInTheDocument();
   expect(screen.getByText('Maths Magic')).toBeInTheDocument();
@@ -135,10 +137,12 @@ it('uses only uploaded subject covers, then plain book, chapter and topic lists'
   expect(screen.getByRole('button', { name: /Fractions.*Grade 5/ })).toBeInTheDocument();
   expect(screen.queryByText('Planets')).not.toBeInTheDocument();
   expect(screen.queryByRole('group', { name: 'Subject folders' })).not.toBeInTheDocument();
-  expect(api.getTopics).not.toHaveBeenCalled();
+  expect(api.getBookTopics).not.toHaveBeenCalled();
   await choose(/Maths Magic/);
   expect(await screen.findByRole('progressbar', { name: 'Chapter 1 progress' })).toHaveAttribute('aria-valuenow', '50');
-  expect(api.getTopics).toHaveBeenCalledWith(maths.id);
+  expect(api.getBookTopics).toHaveBeenCalledExactlyOnceWith(learner.id, maths.id);
+  expect(api.getTopics).not.toHaveBeenCalled();
+  expect(api.getPlayTopics).not.toHaveBeenCalled();
   expect(screen.queryByText('Place value')).not.toBeInTheDocument();
   await choose(/Addition/);
   await choose(/Adding/);
@@ -165,7 +169,7 @@ it('resumes exactly the selected topic and displays that learner’s progress wi
 });
 
 it('opens progress directly for a short chapter with no separate topics', async () => {
-  api.getTopics.mockResolvedValue([{ ...adding, name: 'Addition' }]);
+  api.getBookTopics.mockResolvedValue({ outline: [{ ...adding, name: 'Addition' }], topics: [] });
   await openBook();
   await choose(/Addition/);
   expect(screen.getByRole('button', { name: 'Start / Continue' })).toBeEnabled();
@@ -180,13 +184,12 @@ async function openAdding() {
 
 function finishAdding(unlocked = true) {
   const ready = { ...adding, status: 'approved', is_unlocked: unlocked };
-  api.getTopics.mockResolvedValue([ready]);
-  api.getPlayTopics.mockResolvedValue({ topics: [ready] });
+  api.getBookTopics.mockResolvedValue({ outline: [ready], topics: [ready] });
 }
 
 it('prepares a missing lesson and quiz once and opens the session only after generation finishes', async () => {
   await openAdding();
-  api.getTopics.mockResolvedValue([{ ...adding, status: 'generating' }]);
+  api.getBookTopics.mockResolvedValue({ outline: [{ ...adding, status: 'generating' }], topics: [] });
   vi.useFakeTimers();
   const start = screen.getByRole('button', { name: 'Start / Continue' });
   await act(async () => { fireEvent.click(start); fireEvent.click(start); });
@@ -210,8 +213,8 @@ it('rechecks quiz locks after generation', async () => {
 });
 
 it('prepares an approved topic with no lesson and reuses the result if opening fails', async () => {
-  api.getPlayTopics.mockResolvedValue({ topics: [{ ...adding, has_lesson: false, is_unlocked: true }] });
-  api.getTopics.mockResolvedValue([{ ...adding, status: 'approved' }]);
+  api.getBookTopics.mockResolvedValue({ outline: [{ ...adding, status: 'approved' }],
+    topics: [{ ...adding, has_lesson: false, is_unlocked: true }] });
   api.startOrResumeSession.mockRejectedValueOnce(new Error('Could not open session'));
   await openAdding();
   finishAdding();
@@ -233,7 +236,7 @@ it('allows a retry if generation returns to the unprepared state', async () => {
 });
 
 it('joins an existing job without regenerating and stops auto-opening when the topic is closed', async () => {
-  api.getTopics.mockResolvedValue([{ ...adding, status: 'generating' }]);
+  api.getBookTopics.mockResolvedValue({ outline: [{ ...adding, status: 'generating' }], topics: [] });
   vi.useFakeTimers({ shouldAdvanceTime: true });
   await openAdding();
   await choose('Start / Continue');
@@ -247,8 +250,8 @@ it('joins an existing job without regenerating and stops auto-opening when the t
 });
 
 it('shows locked topics and keeps unfinished replacement versions out of the list', async () => {
-  api.getTopics.mockResolvedValue([topic, { ...topic, id: 'draft', name: 'Draft replacement', version: 2 }]);
-  api.getPlayTopics.mockResolvedValue({ topics: [{ ...topic, is_unlocked: false }] });
+  api.getBookTopics.mockResolvedValue({ outline: [topic, { ...topic, id: 'draft', name: 'Draft replacement', version: 2 }],
+    topics: [{ ...topic, is_unlocked: false }] });
   await openBook();
   await choose(/Big Numbers/);
   expect(screen.queryByText('Draft replacement')).not.toBeInTheDocument();
@@ -256,6 +259,33 @@ it('shows locked topics and keeps unfinished replacement versions out of the lis
   expect(screen.getByText(/previous lesson/)).toBeInTheDocument();
   expect(screen.getByRole('button', { name: 'Start / Continue' })).toBeDisabled();
   expect(api.startOrResumeSession).not.toHaveBeenCalled();
+});
+
+it('lets parents browse a cached outline while fresh locks are still loading', async () => {
+  vi.spyOn(api, 'cachedBookTopics').mockReturnValue({ outline: [topic, second], topics: progress });
+  let finish;
+  api.getBookTopics.mockReturnValue(new Promise(resolve => { finish = resolve; }));
+  await openBook();
+  await choose(/Big Numbers/);
+  await choose(/Place value/);
+  expect(screen.getByRole('button', { name: 'Start / Continue' })).toBeDisabled();
+  expect(api.cachedBookTopics).toHaveBeenCalledWith(learner.id, maths.id);
+  await act(async () => finish({ outline: [topic, second], topics: [{ ...second, is_unlocked: false }] }));
+  expect(screen.getByText(/previous lesson/)).toBeInTheDocument();
+  expect(screen.getByRole('button', { name: 'Start / Continue' })).toBeDisabled();
+  expect(api.startOrResumeSession).not.toHaveBeenCalled();
+});
+
+it('loads only the outline when no learner exists', async () => {
+  api.getActiveChild.mockReturnValue(null);
+  vi.spyOn(api, 'getChildren').mockResolvedValue([]);
+  api.getTopics.mockResolvedValue([topic]);
+  await openBook();
+  await choose(/Big Numbers/);
+  await choose(/Reading numbers/);
+  expect(api.getBookTopics).not.toHaveBeenCalled();
+  expect(api.getTopics).toHaveBeenCalledWith(maths.id);
+  expect(screen.getByRole('button', { name: 'Start / Continue' })).toBeDisabled();
 });
 
 it('does not show suggested subjects for an empty library and allows retrying a failed request', async () => {

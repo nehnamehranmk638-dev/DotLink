@@ -56,6 +56,74 @@ async def send(client, docs, book=None, subject="English"):
 
 
 @pytest.mark.asyncio
+async def test_picker_reads_only_one_book_in_one_query_with_learner_progress(family, monkeypatch):
+    from app.routers import play
+    from unittest.mock import AsyncMock
+
+    client, learner, db = family
+    upload = (await send(client, [(1, "Rain", pdf("Chapter 1: Rain"))])).json()
+    book = upload["textbook_id"]
+    other = (await send(client, [(1, "Clouds", pdf("Clouds"))], subject="Science")).json()
+    ids = [str(uuid.uuid4()) for _ in range(100)]
+    await db.executemany("""INSERT INTO topics
+        (id,textbook_id,chapter_number,chapter_name,topic_number,name,subject_tag,start_page,end_page,status)
+        VALUES (?,?,2,'Snow',?,?,'English',2,2,'approved')""",
+        [(topic, book, i, f"Activity {i}") for i, topic in enumerate(ids, 1)])
+    await db.executemany("INSERT INTO lesson_bundles (id,topic_id,scenes_json) VALUES (?,?,?)",
+                         [(str(uuid.uuid4()), topic, '[{},{},{},{}]') for topic in ids])
+    session = str(uuid.uuid4())
+    await db.executemany("""INSERT INTO sessions
+        (id,child_id,topic_id,status,last_scene_index,active_focus_seconds) VALUES (?,?,?,?,?,?)""", [
+        (session, learner, ids[0], "completed", 3, 60),
+        (str(uuid.uuid4()), learner, ids[1], "completed", 0, 10),
+        (str(uuid.uuid4()), learner, ids[1], "paused", 1, 20),
+    ])
+    await db.execute("""INSERT INTO quiz_submissions (id,session_id,quiz_set,score_out_of_10,passed)
+                        VALUES (?,?,'A',10,1)""", (str(uuid.uuid4()), session))
+    await db.commit()
+    connection = await get_db()
+    statements = []
+    await connection.set_trace_callback(statements.append)
+    with monkeypatch.context() as patch:
+        patch.setattr(play, "get_db", AsyncMock(return_value=connection))
+        response = await client.get(f"/play/topics/{learner}/textbooks/{book}")
+    assert response.status_code == 200, response.text
+    assert len(statements) == 1
+    data = response.json()
+    assert len(data["outline"]) == 101
+    assert data["outline"][0]["status"] == "chunked"
+    assert other["topics"][0]["id"] not in response.text
+    assert [item["id"] for item in data["topics"]] == ids
+    first, second, third = data["topics"][:3]
+    assert first["is_mastered"] and first["study_progress"] == 100
+    assert second["is_unlocked"] and second["has_active_session"]
+    assert second["study_progress"] == 50 and second["focus_seconds"] == 30
+    assert not third["is_unlocked"]
+
+
+@pytest.mark.asyncio
+async def test_picker_checks_ownership_and_consent_and_accepts_an_empty_book(family):
+    client, learner, db = family
+    parent = (await (await db.execute("SELECT parent_id FROM children WHERE id=?", (learner,))).fetchone())["parent_id"]
+    other, child, book = [str(uuid.uuid4()) for _ in range(3)]
+    await db.execute("INSERT INTO profiles (id,name,email) VALUES (?, 'Other', ?)", (other, other + '@test.example'))
+    await db.execute("INSERT INTO children (id,parent_id,name,age,grade,mascot_name) VALUES (?,?,'Kid',9,4,'Luna')",
+                     (child, other))
+    await db.execute("""INSERT INTO textbooks (id,parent_id,grade,subject_tag,title,ncert_code)
+                        VALUES (?,?,4,'Maths','Patterns','test')""", (book, parent))
+    await db.commit()
+    url = f"/play/topics/{learner}/textbooks/{book}"
+    assert (await client.get(url)).json() == {"outline": [], "topics": []}
+    foreign = f"/play/topics/{child}/textbooks/{book}"
+    assert (await client.get(foreign)).status_code == 404
+    headers = {"Authorization": "Bearer " + create_access_token({"sub": other})}
+    assert (await client.get(foreign, headers=headers)).status_code == 404
+    await db.execute("UPDATE profiles SET consent_given=0 WHERE id=?", (parent,))
+    await db.commit()
+    assert (await client.get(url)).status_code == 403
+
+
+@pytest.mark.asyncio
 async def test_library_reads_check_owner_and_consent_with_one_connection(family, monkeypatch):
     from app import deps
     from app.routers import curriculum

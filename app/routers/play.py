@@ -4,131 +4,128 @@ import datetime
 from typing import Dict, Any, List, Optional
 from fastapi import APIRouter, Depends, HTTPException, status
 from app.db import get_db
-from app.deps import get_current_parent, verify_child_ownership, verify_topic_ownership
+from app.deps import (authenticated_parent_id, get_current_parent, require_parent_consent,
+                      verify_child_ownership, verify_topic_ownership)
+from app.postgres import PostgresDatabase
 from app.models.schemas import SessionStartResumeRequest, QuizSubmitRequest, QuizSubmitResponse
 from app.services.mastery_gate import evaluate_mastery_submission
 
 router = APIRouter(tags=["play"])
 
-async def get_child_topics_with_lock_state(child_id: str, db, parent_id: Optional[str] = None) -> List[Dict[str, Any]]:
-    """
-    Derives lock and mastery status deterministically:
-    - Strictly filters by parent_id to prevent cross-parent data leak.
-    - Approved topics in the original chapter version appear as they become ready.
-    - Replacement chapters go live only when their full version is approved.
-    - First topic in a textbook is always unlocked.
-    - Subsequent topics in chapter/topic order unlock when the previous topic has a passed quiz_submission.
-    """
-    if not parent_id:
-        c_cur = await db.execute("SELECT parent_id FROM children WHERE id = ?", (child_id,))
-        c_row = await c_cur.fetchone()
-        if c_row:
-            parent_id = c_row["parent_id"]
+async def _study_rows(db, parent_id, child_id, textbook_id=None):
+    """Read the outline and learner activity in one snapshot without fetching scene bodies."""
+    scenes = "lb.scenes_json::json" if isinstance(db, PostgresDatabase) else "lb.scenes_json"
+    cursor = await db.execute(f"""
+        WITH outline AS (
+            SELECT p.consent_given, c.id AS learner, b.id AS owned_book, b.grade, b.title AS textbook_title,
+                   t.id, t.textbook_id, t.chapter_number, t.chapter_title, t.chapter_name, t.topic_number,
+                   t.name, t.description, t.subject_tag, t.start_page, t.end_page, t.status, t.version
+            FROM profiles p
+            LEFT JOIN children c ON c.parent_id = p.id AND c.id = ? AND p.consent_given = 1
+            LEFT JOIN textbooks b ON b.parent_id = c.parent_id AND (? IS NULL OR b.id = ?)
+            LEFT JOIN topics t ON t.textbook_id = b.id
+            WHERE p.id = ?
+        ), visits AS (
+            SELECT s.topic_id, s.id, s.status, s.last_scene_index, s.active_focus_seconds,
+                   CASE WHEN EXISTS (SELECT 1 FROM quiz_submissions q
+                                     WHERE q.session_id = s.id AND q.passed = 1) THEN 1 ELSE 0 END AS passed,
+                   ROW_NUMBER() OVER (PARTITION BY s.topic_id ORDER BY
+                       CASE WHEN s.status IN ('active', 'paused') THEN 0 ELSE 1 END,
+                       s.started_at DESC, s.id DESC) AS priority
+            FROM sessions s JOIN outline o ON o.id = s.topic_id AND o.learner = s.child_id
+            WHERE s.child_id = ?
+        ), progress AS (
+            SELECT topic_id, MAX(passed) AS mastered, MAX(last_scene_index) AS furthest,
+                   SUM(active_focus_seconds) AS focus_seconds,
+                   MAX(CASE WHEN priority = 1 AND status IN ('active', 'paused') THEN id END) AS active_id,
+                   MAX(CASE WHEN priority = 1 AND status IN ('active', 'paused') THEN last_scene_index END) AS active_scene
+            FROM visits GROUP BY topic_id
+        )
+        SELECT o.*, lb.topic_id IS NOT NULL AS has_lesson,
+               CASE WHEN a.furthest IS NOT NULL THEN json_array_length({scenes}) END AS scene_count,
+               a.mastered, a.furthest, a.focus_seconds, a.active_id, a.active_scene
+        FROM outline o
+        LEFT JOIN lesson_bundles lb ON lb.topic_id = o.id
+        LEFT JOIN progress a ON a.topic_id = o.id
+        ORDER BY o.textbook_id, o.chapter_number, o.topic_number, o.start_page
+    """, (child_id, textbook_id, textbook_id, parent_id, child_id))
+    return await cursor.fetchall()
 
-    if parent_id:
-        cursor = await db.execute("""
-            SELECT t.*, tb.title as textbook_title, tb.grade, tb.parent_id
-            FROM topics t
-            JOIN textbooks tb ON t.textbook_id = tb.id
-            WHERE tb.parent_id = ? AND (t.status = 'approved' OR EXISTS (SELECT 1 FROM lesson_bundles lb WHERE lb.topic_id = t.id)) AND t.version = (
-                SELECT MAX(v.version) FROM topics v WHERE v.textbook_id = t.textbook_id
-                AND v.chapter_number = t.chapter_number AND (v.status = 'approved' OR EXISTS (SELECT 1 FROM lesson_bundles lb WHERE lb.topic_id = v.id))
-                AND (v.version = (SELECT MIN(original.version) FROM topics original
-                    WHERE original.textbook_id = v.textbook_id AND original.chapter_number = v.chapter_number)
-                OR NOT EXISTS (SELECT 1 FROM topics pending WHERE pending.textbook_id = v.textbook_id
-                    AND pending.chapter_number = v.chapter_number AND pending.version = v.version
-                    AND pending.status != 'approved' AND NOT EXISTS (SELECT 1 FROM lesson_bundles lb2 WHERE lb2.topic_id = pending.id))))
-            ORDER BY t.textbook_id ASC, t.chapter_number ASC, t.topic_number ASC, t.start_page ASC
-        """, (parent_id,))
-    else:
-        cursor = await db.execute("""
-            SELECT t.*, tb.title as textbook_title, tb.grade, tb.parent_id
-            FROM topics t
-            JOIN textbooks tb ON t.textbook_id = tb.id
-            WHERE (t.status = 'approved' OR EXISTS (SELECT 1 FROM lesson_bundles lb WHERE lb.topic_id = t.id)) AND t.version = (
-                SELECT MAX(v.version) FROM topics v WHERE v.textbook_id = t.textbook_id
-                AND v.chapter_number = t.chapter_number AND (v.status = 'approved' OR EXISTS (SELECT 1 FROM lesson_bundles lb WHERE lb.topic_id = v.id))
-                AND (v.version = (SELECT MIN(original.version) FROM topics original
-                    WHERE original.textbook_id = v.textbook_id AND original.chapter_number = v.chapter_number)
-                OR NOT EXISTS (SELECT 1 FROM topics pending WHERE pending.textbook_id = v.textbook_id
-                    AND pending.chapter_number = v.chapter_number AND pending.version = v.version
-                    AND pending.status != 'approved' AND NOT EXISTS (SELECT 1 FROM lesson_bundles lb2 WHERE lb2.topic_id = pending.id))))
-            ORDER BY t.textbook_id ASC, t.chapter_number ASC, t.topic_number ASC, t.start_page ASC
-        """)
-    all_topics = await cursor.fetchall()
 
-    passed_cursor = await db.execute("""
-        SELECT DISTINCT s.topic_id
-        FROM quiz_submissions qs
-        JOIN sessions s ON qs.session_id = s.id
-        WHERE s.child_id = ? AND qs.passed = 1
-    """, (child_id,))
-    passed_rows = await passed_cursor.fetchall()
-    mastered_topic_ids = {r["topic_id"] for r in passed_rows}
-
-    textbook_map = {}
-    for t in all_topics:
-        tb_id = t["textbook_id"]
-        if tb_id not in textbook_map:
-            textbook_map[tb_id] = []
-        textbook_map[tb_id].append(dict(t))
-
-    study_cursor = await db.execute("""
-        SELECT s.topic_id, MAX(s.last_scene_index) as last_scene,
-               SUM(s.active_focus_seconds) as focus_seconds, COUNT(*) as session_count
-        FROM sessions s WHERE s.child_id = ? GROUP BY s.topic_id
-    """, (child_id,))
-    study = {row["topic_id"]: dict(row) for row in await study_cursor.fetchall()}
-    bundles_cursor = await db.execute("SELECT topic_id, scenes_json FROM lesson_bundles")
-    scene_counts = {row["topic_id"]: len(json.loads(row["scenes_json"])) for row in await bundles_cursor.fetchall()}
+def _playable_topics(rows):
+    # Original chapters are playable topic by topic. A replacement only takes
+    # over once every topic in that version is ready.
+    versions = {}
+    for row in rows:
+        if row["id"] is None:
+            continue
+        key = (row["textbook_id"], row["chapter_number"])
+        ready = row["status"] == "approved" or row["has_lesson"]
+        versions.setdefault(key, {}).setdefault(row["version"], []).append(ready)
+    live = {}
+    for key, groups in versions.items():
+        first = min(groups)
+        live[key] = max((v for v, flags in groups.items()
+                         if (v == first and any(flags)) or all(flags)), default=None)
 
     result = []
-    for tb_id, topics in textbook_map.items():
-        prev_mastered = True
-        for idx, top in enumerate(topics):
-            is_mastered = top["id"] in mastered_topic_ids
-            is_unlocked = prev_mastered or idx == 0
-
-            sess_cursor = await db.execute("""
-                SELECT id, status, last_scene_index, unlocked_bullets_count
-                FROM sessions
-                WHERE child_id = ? AND topic_id = ? AND status IN ('active', 'paused')
-                ORDER BY started_at DESC LIMIT 1
-            """, (child_id, top["id"]))
-            active_sess = await sess_cursor.fetchone()
-
-            ch_num = top["chapter_number"] if "chapter_number" in top.keys() and top["chapter_number"] else 1
-            ch_title = top["chapter_title"] if "chapter_title" in top.keys() and top["chapter_title"] else (top.get("chapter_name") or f"Chapter {ch_num}")
-            top_num = top["topic_number"] if "topic_number" in top.keys() and top["topic_number"] else (idx + 1)
-            desc = top["description"] if "description" in top.keys() else None
-
-            result.append({
-                "id": top["id"],
-                "textbook_id": top["textbook_id"],
-                "textbook_title": top["textbook_title"],
-                "chapter_name": top["chapter_name"],
-                "chapter_number": ch_num,
-                "chapter_title": ch_title,
-                "topic_number": top_num,
-                "name": top["name"],
-                "description": desc,
-                "status": top["status"],
-                "subject_tag": top["subject_tag"],
-                "start_page": top["start_page"],
-                "end_page": top["end_page"],
-                "grade": top["grade"],
-                "has_lesson": top["id"] in scene_counts,
-                "is_unlocked": is_unlocked,
-                "is_mastered": is_mastered,
-                "has_active_session": bool(active_sess),
-                "active_session_id": active_sess["id"] if active_sess else None,
-                "last_scene_index": active_sess["last_scene_index"] if active_sess else 0,
-                "study_progress": 100 if is_mastered else round(100 * min(scene_counts.get(top["id"], 0), study[top["id"]]["last_scene"] + 1) / max(1, scene_counts.get(top["id"], 0))) if top["id"] in study else 0,
-                "focus_seconds": study.get(top["id"], {}).get("focus_seconds", 0)
-            })
-            prev_mastered = is_mastered
-
+    previous_mastered = {}
+    for row in rows:
+        book = row["textbook_id"]
+        if row["id"] is None or row["version"] != live[book, row["chapter_number"]]:
+            continue
+        if row["status"] != "approved" and not row["has_lesson"]:
+            continue
+        mastered = bool(row["mastered"])
+        count = row["scene_count"] or 0
+        progress = 0
+        if count and row["furthest"] is not None:
+            progress = round(100 * min(count, row["furthest"] + 1) / count)
+        topic = {field: row[field] for field in (
+            "id", "textbook_id", "textbook_title", "grade", "chapter_number", "chapter_name",
+            "topic_number", "name", "description", "status", "subject_tag", "start_page", "end_page"
+        )}
+        topic.update(
+            chapter_title=row["chapter_title"] or row["chapter_name"] or f"Chapter {row['chapter_number']}",
+            has_lesson=bool(row["has_lesson"]), is_unlocked=previous_mastered.get(book, True),
+            is_mastered=mastered, has_active_session=bool(row["active_id"]), active_session_id=row["active_id"],
+            last_scene_index=row["active_scene"] or 0, study_progress=100 if mastered else progress,
+            focus_seconds=row["focus_seconds"] or 0,
+        )
+        result.append(topic)
+        previous_mastered[book] = mastered
     return result
+
+
+async def get_child_topics_with_lock_state(child_id: str, db, parent_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    if not parent_id:
+        cursor = await db.execute("SELECT parent_id FROM children WHERE id = ?", (child_id,))
+        child = await cursor.fetchone()
+        if not child:
+            return []
+        parent_id = child["parent_id"]
+    return _playable_topics(await _study_rows(db, parent_id, child_id))
+
+
+@router.get("/play/topics/{child_id}/textbooks/{textbook_id}")
+async def get_book_topics(child_id: str, textbook_id: str, parent_id: str = Depends(authenticated_parent_id)):
+    """Return a single book's picker outline and current learner's progress together."""
+    db = await get_db()
+    try:
+        rows = await _study_rows(db, parent_id, child_id, textbook_id)
+        require_parent_consent(rows[0] if rows else None)
+        if not rows[0]["learner"]:
+            raise HTTPException(404, "Learner not found.")
+        if not rows[0]["owned_book"]:
+            raise HTTPException(404, "Textbook not found.")
+        outline = [{k: row[k] for k in ("id", "chapter_number", "chapter_title", "chapter_name",
+                    "topic_number", "name", "start_page", "status", "version")} for row in rows if row["id"]]
+        progress = [{k: topic[k] for k in ("id", "has_lesson", "is_unlocked", "is_mastered", "study_progress",
+                     "has_active_session", "focus_seconds")} for topic in _playable_topics(rows)]
+        return {"outline": outline, "topics": progress}
+    finally:
+        await db.close()
+
 
 @router.get("/play/topics/{child_id}")
 async def get_play_topics(child_id: str, parent: dict = Depends(get_current_parent)):

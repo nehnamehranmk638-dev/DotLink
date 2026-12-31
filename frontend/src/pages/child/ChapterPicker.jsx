@@ -5,8 +5,8 @@ import { groupBySubject } from '../../utils/subjectFolders';
 import LibraryRow from './LibraryRow';
 import './ChapterPicker.css';
 
-// The outline includes ungenerated topics. The play API supplies progress and
-// identifies which version of each chapter is currently available to learners.
+// The picker snapshot includes ungenerated topics as well as the learner's
+// progress and the version of each chapter currently available to play.
 function buildChapters(outline, play) {
   const playable = new Map([...(play.pending_lessons || []), ...(play.topics || [])].map(t => [t.id, t]));
   const byChapter = new Map();
@@ -96,7 +96,7 @@ function topicStatus(topic) {
   return 'Ready';
 }
 
-function TopicProgress({ topic, child, onQueued }) {
+function TopicProgress({ topic, child, onQueued, checking }) {
   const navigate = useNavigate();
   const [phase, setPhase] = useState('idle');
   const requesting = useRef(false);
@@ -107,7 +107,7 @@ function TopicProgress({ topic, child, onQueued }) {
   const duration = seconds > 0 && minutes === 0 ? 'Less than a minute' : `${minutes} ${minutes === 1 ? 'minute' : 'minutes'}`;
   const generating = topic.status === 'generating';
   const unlocked = lesson?.is_unlocked;
-  const canStart = child && !cloudPreview && (!lesson || unlocked);
+  const canStart = child && !cloudPreview && !checking && (!lesson || unlocked);
   const preparing = phase === 'requesting' || phase === 'waiting';
   const start = async () => {
     if (!canStart || phase !== 'idle' || requesting.current) return;
@@ -159,6 +159,7 @@ function TopicProgress({ topic, child, onQueued }) {
 
   let message = topicStatus(topic);
   if (cloudPreview) message = 'This preview is view-only. Use the live site to start lessons.';
+  else if (checking) message = 'Checking progress…';
   else if (!child) message = 'Choose a learner in Study Space to start.';
   else if (preparing) message = 'Preparing your lesson and quiz. Your lesson will open when ready.';
   else if (generating) message = 'Your lesson and quiz are being prepared.';
@@ -169,8 +170,8 @@ function TopicProgress({ topic, child, onQueued }) {
 
   return (
     <section className="pick-detail" aria-label="Topic progress">
-      <Progress label="Topic progress" value={progressOf(topic)} />
-      <p aria-live="polite">{duration} studied · {message}</p>
+      {!checking && <Progress label="Topic progress" value={progressOf(topic)} />}
+      <p aria-live="polite">{!checking && `${duration} studied · `}{message}</p>
       {error && <p role="alert">{error}</p>}
       <button type="button" className="pick-start" disabled={!canStart || phase !== 'idle'} onClick={start}>
         {preparing ? 'Preparing…' : phase === 'opening' ? 'Opening…' : 'Start / Continue'}
@@ -180,7 +181,16 @@ function TopicProgress({ topic, child, onQueued }) {
 }
 
 function BookContents({ folder, book, child, path, select, notify }) {
-  const [chapters, setChapters] = useState(null);
+  const [chapters, setChapters] = useState(() => {
+    const saved = child && api.cachedBookTopics(child.id, book.id);
+    if (saved) return buildChapters(saved.outline, saved);
+    // A recently viewed upload can supply headings, but only the learner's
+    // snapshot can tell us which replacement versions and locks are current.
+    const outline = api.cachedTopics(book.id);
+    if (!outline?.length || outline.some(t => t.version > 1)) return null;
+    return buildChapters(outline, {});
+  });
+  const [checking, setChecking] = useState(true);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const chapter = chapters?.find(item => item.number === path.chapter);
@@ -196,13 +206,13 @@ function BookContents({ folder, book, child, path, select, notify }) {
     let timer;
     async function load() {
       try {
-        const outline = await api.getTopics(book.id);
+        const play = child
+          ? await api.getBookTopics(child.id, book.id)
+          : { outline: await api.getTopics(book.id) };
         if (cancelled) return;
-        // Fetch locks after the outline so a newly completed job is visible.
-        const play = child ? await api.getPlayTopics(child.id) : {};
-        if (cancelled) return;
-        const result = buildChapters(outline, play);
+        const result = buildChapters(play.outline, play);
         setChapters(result);
+        setChecking(false);
         setError('');
         if (result.some(ch => ch.topics.some(t => t.status === 'generating'))) {
           timer = setTimeout(load, 5000);
@@ -227,11 +237,12 @@ function BookContents({ folder, book, child, path, select, notify }) {
       ) : !chapter ? (
         <div className="pick-list" role="group" aria-label="Chapters">
           {chapters.map(ch => (
-            <LibraryRow key={ch.topics[0].id} book={book} chapter={ch}
+            <LibraryRow key={ch.topics[0].id} book={book} chapter={ch} disableDelete={checking}
               onOpen={() => select({ subject: folder.key, book: book.id, chapter: ch.number })}
               onDeleted={message => {
                 setChapters(current => current.filter(item => item.number !== ch.number));
                 notify(message);
+                setChecking(true);
                 // Cancel any old poll and refresh the remaining lessons' unlock state.
                 setAttempt(value => value + 1);
               }}>
@@ -239,7 +250,8 @@ function BookContents({ folder, book, child, path, select, notify }) {
                 <small>Chapter {ch.number} · {ch.topics.length} {ch.topics.length === 1 ? 'topic' : 'topics'}</small>
                 {ch.title || ch.topics[0].name}
               </span>
-              <Progress value={ch.progress} label={`Chapter ${ch.number} progress`} />
+              {checking ? <small>Updating…</small>
+                : <Progress value={ch.progress} label={`Chapter ${ch.number} progress`} />}
               <span aria-hidden="true">›</span>
             </LibraryRow>
           ))}
@@ -249,7 +261,7 @@ function BookContents({ folder, book, child, path, select, notify }) {
           {chapter.title && <h2>{chapter.title}</h2>}
           {chapter.topics.map((topic, index) => {
             if (chapter.topics.length === 1 && topic.name === chapter.title) {
-              return <TopicProgress key={topic.id} topic={topic} child={child} onQueued={watchGeneration} />;
+              return <TopicProgress key={topic.id} topic={topic} child={child} checking={checking} onQueued={watchGeneration} />;
             }
             const expanded = path.topic === topic.id;
             return (
@@ -257,13 +269,13 @@ function BookContents({ folder, book, child, path, select, notify }) {
                 <button className="pick-row" type="button" aria-expanded={expanded}
                   onClick={() => select({ ...path, topic: expanded ? null : topic.id }, true)}>
                   <span>
-                    <small>Topic {chapter.number}.{topic.topic_number || index + 1} · {topicStatus(topic)}</small>
+                    <small>Topic {chapter.number}.{topic.topic_number || index + 1} · {checking ? 'Updating…' : topicStatus(topic)}</small>
                     {topic.name.replace(/^Topic\s*\d+(?:\.\d+)?[:\s-]+/i, '')}
                   </span>
-                  {!expanded && <strong>{progressOf(topic)}%</strong>}
+                  {!checking && !expanded && <strong>{progressOf(topic)}%</strong>}
                   <span aria-hidden="true">{expanded ? '−' : '+'}</span>
                 </button>
-                {expanded && <TopicProgress topic={topic} child={child} onQueued={watchGeneration} />}
+                {expanded && <TopicProgress topic={topic} child={child} checking={checking} onQueued={watchGeneration} />}
               </div>
             );
           })}
@@ -366,7 +378,7 @@ export default function ChapterPicker() {
             </div>
           </>
         ) : (
-          <BookContents key={book.id} folder={folder} book={book} path={path} child={child} select={select} notify={setNotice} />
+          <BookContents key={`${book.id}:${child?.id}`} folder={folder} book={book} path={path} child={child} select={select} notify={setNotice} />
         )}
       </div>
     </main>

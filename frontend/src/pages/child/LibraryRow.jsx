@@ -1,7 +1,7 @@
 import React, { useId, useRef, useState } from 'react';
 import { api, cloudPreview } from '../../api';
 
-export default function LibraryRow({ book, chapter, onOpen, onDeleted, children }) {
+export default function LibraryRow({ book, chapter, onOpen, onDeleted, disableDelete, children }) {
   const id = useId();
   const dialog = useRef(null);
   const [deleting, setDeleting] = useState(false);
@@ -29,7 +29,7 @@ export default function LibraryRow({ book, chapter, onOpen, onDeleted, children 
     <div className="pick-library-row">
       <button className="pick-row" type="button" onClick={onOpen} id={id}>{children}</button>
       {!cloudPreview && <>
-        <button type="button" className="pick-trash" aria-label={`Delete ${kind}`}
+        <button type="button" className="pick-trash" disabled={disableDelete} aria-label={`Delete ${kind}`}
           aria-describedby={id} title={`Delete ${label}`} aria-haspopup="dialog"
           onClick={() => { setError(''); dialog.current.showModal(); }}>
           <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none"

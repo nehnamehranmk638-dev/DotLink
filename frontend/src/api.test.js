@@ -91,6 +91,23 @@ it('invalidates the saved outline after chapter edits and a rebuild', async () =
   expect(api.cachedTopics('book')).toBeUndefined();
 });
 
+it('shares a single picker request per learner and book and drops all versions on edit', async () => {
+  const { api } = await import('./api');
+  const data = { outline: [{ id: 'a' }], topics: [] };
+  const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => data });
+  vi.stubGlobal('fetch', fetchMock);
+  await Promise.all([api.getBookTopics('sam', 'book'), api.getBookTopics('sam', 'book')]);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect(new URL(fetchMock.mock.calls[0][0]).pathname).toBe('/play/topics/sam/textbooks/book');
+  expect(api.cachedBookTopics('sam', 'book')).toEqual(data);
+  expect(api.cachedBookTopics('maya', 'book')).toBeUndefined();
+  expect(api.cachedBookTopics('sam', 'other')).toBeUndefined();
+  await api.getBookTopics('maya', 'book');
+  await api.deleteChapter('book', 1, 'a');
+  expect(api.cachedBookTopics('sam', 'book')).toBeUndefined();
+  expect(api.cachedBookTopics('maya', 'book')).toBeUndefined();
+});
+
 it('targets one chapter with a topic ID from the current outline', async () => {
   const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ deleted: 2 }) });
   vi.stubGlobal('fetch', fetchMock);

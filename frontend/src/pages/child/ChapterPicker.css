@@ -204,7 +204,8 @@
   color: #a12945;
   background: #fff1f2;
 }
-.pick-trash:hover { background: #ffe4e6; border-color: #fda4af; }
+.pick-trash:enabled:hover { background: #ffe4e6; border-color: #fda4af; }
+.pick-trash:disabled { opacity: .55; cursor: default; }
 .pick-delete-dialog {
   margin: auto;
   width: min(440px, calc(100% - 32px));

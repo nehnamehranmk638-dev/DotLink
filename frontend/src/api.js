@@ -70,6 +70,17 @@ function readList(path, fallback) {
 }
 
 const topicsPath = id => `/textbooks/${encodeURIComponent(id)}/topics`;
+const bookPlayPath = (childId, bookId) =>
+  `/play/topics/${encodeURIComponent(childId)}/textbooks/${encodeURIComponent(bookId)}`;
+
+function invalidateOutline(bookId) {
+  library.delete(topicsPath(bookId));
+  for (const path of library.keys()) {
+    if (path.startsWith('/play/topics/') && path.endsWith(`/textbooks/${encodeURIComponent(bookId)}`)) {
+      library.delete(path);
+    }
+  }
+}
 
 export function formatErrorMessage(err, fallback = 'Operation failed') {
   if (!err) return fallback;
@@ -202,7 +213,7 @@ export const api = {
     }
     const data = await res.json();
     library.delete('/textbooks');
-    library.delete(topicsPath(data.textbook_id));
+    invalidateOutline(data.textbook_id);
     return data;
   },
 
@@ -236,7 +247,7 @@ export const api = {
       throw new Error(formatErrorMessage(err, 'Could not delete the textbook. Please try again.'));
     }
     const books = cachedList('/textbooks');
-    library.delete(topicsPath(textbookId));
+    invalidateOutline(textbookId);
     library.delete('/textbooks');
     if (books) library.set('/textbooks', {
       items: books.filter(b => b.id !== textbookId), expires: Date.now() + libraryLifetime
@@ -253,7 +264,7 @@ export const api = {
       const err = await res.json().catch(() => ({}));
       throw new Error(formatErrorMessage(err, 'Could not delete the chapter. Please try again.'));
     }
-    library.delete(topicsPath(textbookId));
+    invalidateOutline(textbookId);
     library.delete('/textbooks');
     return res.json();
   },
@@ -272,7 +283,7 @@ export const api = {
       const err = await res.json().catch(() => ({}));
       throw new Error(formatErrorMessage(err, 'Failed to rebuild topics'));
     }
-    library.delete(topicsPath(textbookId));
+    invalidateOutline(textbookId);
     return res.json();
   },
 
@@ -395,6 +406,12 @@ export const api = {
   },
 
   // Sessions & Live Adaptive Interaction
+  cachedBookTopics: (childId, bookId) => cachedList(bookPlayPath(childId, bookId)),
+
+  getBookTopics(childId, bookId) {
+    return readList(bookPlayPath(childId, bookId), 'Could not load chapters and progress.');
+  },
+
   async getPlayTopics(childId) {
     const res = await request(`/play/topics/${childId}`, {
       headers: { ...getAuthHeader() }
