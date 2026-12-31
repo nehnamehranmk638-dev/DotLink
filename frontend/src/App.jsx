@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import Navbar from './components/Navbar';
 import Landing from './pages/Landing';
@@ -6,27 +6,32 @@ import Login from './pages/parent/Login';
 import ParentHub from './pages/parent/ParentHub';
 import DailySnapshot from './pages/parent/DailySnapshot';
 import WeeklyStudentDashboard from './pages/parent/WeeklyStudentDashboard';
-import KidsSpaceEntry from './pages/parent/KidsSpaceEntry';
 import Curriculum from './pages/parent/Curriculum';
-import CurriculumReview from './pages/parent/CurriculumReview';
 import ChapterPicker from './pages/child/ChapterPicker';
 import StudentDashboard from './pages/child/StudentDashboard';
-import AnimatedLessonPlayer from './pages/child/AnimatedLessonPlayer';
-import QuizView from './pages/child/QuizView';
-import RemediationDev from './pages/dev/RemediationDev';
+import StudyHeader from './pages/child/StudyHeader';
 import { api, cloudPreview } from './api';
+
+const KidsSpaceEntry = lazy(() => import('./pages/parent/KidsSpaceEntry'));
+const CurriculumReview = lazy(() => import('./pages/parent/CurriculumReview'));
+const AnimatedLessonPlayer = lazy(() => import('./pages/child/AnimatedLessonPlayer'));
+const QuizView = lazy(() => import('./pages/child/QuizView'));
+const RemediationDev = lazy(() => import('./pages/dev/RemediationDev'));
+
+function StudyPlayer({ children }) {
+  return <main className="study-player"><StudyHeader />{children}</main>;
+}
 
 function ProtectedRoute({ children }) {
   const location = useLocation();
   const user = api.getUser();
   if (!user) {
-    return <Navigate to="/login" replace state={{ from: location.pathname }} />;
+    return <Navigate to="/login" replace state={{ from: location.pathname, search: location.search }} />;
   }
   return children;
 }
 
 function NavigationWrapper() {
-  const location = useLocation();
   if (cloudPreview) {
     return (
       <Routes>
@@ -37,13 +42,7 @@ function NavigationWrapper() {
       </Routes>
     );
   }
-  // Hide default navbar on full-screen custom pages (Landing, Choose Chapter, Kids Entry, Parent Hub, Daily Snapshot, Weekly Dashboard, Login, Signup, Curriculum, Dev Remediation)
-  const hideNavbarOn = ['/', '/chapters', '/kids-entry', '/dashboard', '/analytics', '/daily-snapshot', '/weekly-journey', '/login', '/signup', '/curriculum', '/dev/remediation'];
-  const showNav = !hideNavbarOn.includes(location.pathname);
-
   return (
-    <>
-      {showNav && <Navbar />}
       <Routes>
         {/* Splash Landing Screen with Cute Crab Pull Animation */}
         <Route path="/" element={<Landing />} />
@@ -122,6 +121,7 @@ function NavigationWrapper() {
           path="/review/:topicId"
           element={
             <ProtectedRoute>
+              <Navbar />
               <CurriculumReview />
             </ProtectedRoute>
           }
@@ -141,7 +141,7 @@ function NavigationWrapper() {
           path="/play/session/:sessionId"
           element={
             <ProtectedRoute>
-              <AnimatedLessonPlayer />
+              <StudyPlayer><AnimatedLessonPlayer /></StudyPlayer>
             </ProtectedRoute>
           }
         />
@@ -150,7 +150,7 @@ function NavigationWrapper() {
           path="/play/quiz/:sessionId"
           element={
             <ProtectedRoute>
-              <QuizView />
+              <StudyPlayer><QuizView /></StudyPlayer>
             </ProtectedRoute>
           }
         />
@@ -160,14 +160,15 @@ function NavigationWrapper() {
         <Route path="/dev/remediation" element={<RemediationDev />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>
-    </>
   );
 }
 
 export default function App() {
   return (
     <BrowserRouter>
-      <NavigationWrapper />
+      <Suspense fallback={<div className="study-page" role="status">Loading…</div>}>
+        <NavigationWrapper />
+      </Suspense>
     </BrowserRouter>
   );
 }

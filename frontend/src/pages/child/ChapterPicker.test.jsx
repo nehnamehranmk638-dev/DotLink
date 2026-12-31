@@ -64,6 +64,33 @@ function openTrash(kind, index = 0) {
   return screen.getByRole('dialog', { name: `Delete ${kind}?` });
 }
 
+it('cancels or deletes just one topic and keeps its siblings', async () => {
+  const remove = vi.spyOn(api, 'deleteTopic').mockResolvedValue({ deleted: second.id });
+  await openBook();
+  await choose(/Big Numbers/);
+  expect(openTrash('topic', 1)).toHaveTextContent('Place value');
+  await choose('Cancel');
+  expect(remove).not.toHaveBeenCalled();
+  openTrash('topic', 1);
+  api.getBookTopics.mockResolvedValue({ outline: [topic, adding], topics: progress });
+  await choose('Delete permanently');
+  expect(await screen.findByRole('status')).toHaveTextContent(/Deleted.*Place value/);
+  expect(remove).toHaveBeenCalledWith(maths.id, 1, second.id, false);
+  expect(screen.queryByRole('button', { name: /Place value/ })).toBeNull();
+  expect(await screen.findByRole('button', { name: /Reading numbers/ })).toBeInTheDocument();
+});
+
+it('warns before removing the last topic and returns to the remaining chapters', async () => {
+  const remove = vi.spyOn(api, 'deleteTopic').mockResolvedValue({ deleted: adding.id });
+  await openBook();
+  await choose(/Addition/);
+  expect(openTrash('topic')).toHaveTextContent(/last topic.*chapter.*removed/);
+  api.getBookTopics.mockResolvedValue({ outline: [topic], topics: progress });
+  await choose('Delete permanently');
+  expect(await screen.findByRole('button', { name: /Big Numbers/ })).toBeInTheDocument();
+  expect(remove).toHaveBeenCalledWith(maths.id, 2, adding.id, true);
+});
+
 it('deletes only the confirmed book from a subject without opening it', async () => {
   const remove = vi.spyOn(api, 'deleteTextbook').mockResolvedValue({ deleted: maths.id });
   renderPicker();

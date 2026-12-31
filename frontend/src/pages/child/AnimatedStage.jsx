@@ -123,15 +123,15 @@ export default function AnimatedStage({
       style={{
         minHeight: '340px',
         borderRadius: 'var(--radius-lg)',
-        background: 'radial-gradient(ellipse at 50% 20%, rgba(49, 46, 129, 0.9) 0%, rgba(15, 23, 42, 0.95) 100%)',
+        background: 'linear-gradient(150deg, #e6f3ff, #f4eaff)',
         border: '2px solid rgba(165, 180, 252, 0.35)',
-        boxShadow: '0 12px 40px rgba(0, 0, 0, 0.5), inset 0 0 60px rgba(99, 102, 241, 0.15)',
+        boxShadow: '0 4px 0 #d8c8ec',
         position: 'relative',
         overflow: 'hidden',
         display: 'flex',
         flexDirection: 'column',
         justifyContent: 'space-between',
-        padding: '24px',
+        padding: 'clamp(12px, 3vw, 24px)',
         marginBottom: '24px',
         userSelect: 'none'
       }}
@@ -164,12 +164,12 @@ export default function AnimatedStage({
       ))}
 
       {/* Top Banner: Scene Title & Badge */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', zIndex: 5 }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '10px' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', justifyContent: 'space-between', alignItems: 'center', zIndex: 5 }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '10px' }}>
           <span className="badge badge-science" style={{ padding: '6px 14px', fontSize: '0.85rem', fontWeight: 700 }}>
             {subjectTag} · Scene {sceneIndex + 1}/{totalScenes}
           </span>
-          <span style={{ fontSize: '0.85rem', color: '#c7d2fe', fontWeight: 600 }}>
+          <span style={{ fontSize: '0.85rem', color: '#4a315d', fontWeight: 600 }}>
             Interactive Video Studio 🎨
           </span>
         </div>
@@ -188,7 +188,7 @@ export default function AnimatedStage({
             }}
           >
             <span style={{ width: '8px', height: '8px', borderRadius: '50%', background: '#ec4899', animation: 'ping 1s infinite' }} />
-            <span style={{ fontSize: '0.78rem', color: '#fbcfe8', fontWeight: 700 }}>Speaking Narration...</span>
+            <span style={{ fontSize: '0.78rem', color: '#89214a', fontWeight: 700 }}>Speaking Narration...</span>
           </div>
         )}
       </div>
@@ -290,7 +290,7 @@ export default function AnimatedStage({
                     sound.playPop();
                   }}
                   style={{
-                    width: '74px',
+                    width: 'clamp(48px, 14vw, 74px)',
                     height: `${step.h}px`,
                     background: step.col,
                     borderRadius: '8px 8px 0 0',
@@ -315,16 +315,16 @@ export default function AnimatedStage({
         ) : isPlaceValue ? (
           /* Concept Visualizer 2: Place Value Building Blocks */
           <div style={{ width: '100%', maxWidth: '820px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '14px' }}>
-            <div style={{ fontSize: '0.9rem', color: '#c7d2fe', fontWeight: 600 }}>
+            <div style={{ fontSize: '0.9rem', color: '#4a315d', fontWeight: 600 }}>
               💡 Place Value Expansion · Click blocks to explore values:
             </div>
             <div style={{ display: 'flex', gap: '12px', flexWrap: 'wrap', justifyContent: 'center' }}>
               {[
-                { name: 'Ten-Thousands', val: '30,000', digit: '3', col: 'linear-gradient(135deg, #7c3aed, #4f46e5)' },
-                { name: 'Thousands', val: '6,000', digit: '6', col: 'linear-gradient(135deg, #2563eb, #0284c7)' },
-                { name: 'Hundreds', val: '200', digit: '2', col: 'linear-gradient(135deg, #059669, #10b981)' },
-                { name: 'Tens', val: '50', digit: '5', col: 'linear-gradient(135deg, #d97706, #f59e0b)' },
-                { name: 'Ones', val: '4', digit: '4', col: 'linear-gradient(135deg, #db2777, #ec4899)' }
+                { name: 'Ten-Thousands', val: '30,000', digit: '3', col: '#ddc4ff' },
+                { name: 'Thousands', val: '6,000', digit: '6', col: '#b2dafa' },
+                { name: 'Hundreds', val: '200', digit: '2', col: '#ace6c8' },
+                { name: 'Tens', val: '50', digit: '5', col: '#ffe198' },
+                { name: 'Ones', val: '4', digit: '4', col: '#ffc6da' }
               ].map((pv, idx) => (
                 <div
                   key={idx}
@@ -335,26 +335,26 @@ export default function AnimatedStage({
                     setActiveInteractiveTip(`${pv.digit} is in the ${pv.name} place, giving it a value of ${pv.val}!`);
                   }}
                   style={{
-                    padding: '14px 18px',
+                    padding: '14px 10px',
                     borderRadius: '14px',
                     background: pv.col,
                     border: '2px solid rgba(255, 255, 255, 0.3)',
                     boxShadow: '0 6px 18px rgba(0,0,0,0.3)',
                     cursor: 'pointer',
                     textAlign: 'center',
-                    minWidth: '110px',
+                    minWidth: '96px',
                     transition: 'transform 0.2s cubic-bezier(0.34, 1.56, 0.64, 1)'
                   }}
                   onMouseEnter={(e) => (e.currentTarget.style.transform = 'scale(1.08) translateY(-4px)')}
                   onMouseLeave={(e) => (e.currentTarget.style.transform = 'scale(1) translateY(0)')}
                 >
-                  <div style={{ fontSize: '2rem', fontWeight: 900, color: 'white' }}>{pv.digit}</div>
-                  <div style={{ fontSize: '0.9rem', fontWeight: 800, color: '#fef08a' }}>{pv.val}</div>
-                  <div style={{ fontSize: '0.7rem', color: '#e0e7ff', marginTop: '2px', fontWeight: 600 }}>{pv.name}</div>
+                  <div style={{ fontSize: '2rem', fontWeight: 900, color: '#4a315d' }}>{pv.digit}</div>
+                  <div style={{ fontSize: '0.9rem', fontWeight: 800, color: '#4a315d' }}>{pv.val}</div>
+                  <div style={{ fontSize: '0.7rem', color: '#4a315d', marginTop: '2px', fontWeight: 600 }}>{pv.name}</div>
                 </div>
               ))}
             </div>
-            <div style={{ fontSize: '1.2rem', fontWeight: 800, color: '#fbbf24', letterSpacing: '1px' }}>
+            <div style={{ fontSize: '1.2rem', fontWeight: 800, color: '#4a315d', letterSpacing: '1px' }}>
               Total: 36,254
             </div>
           </div>
@@ -416,19 +416,19 @@ export default function AnimatedStage({
           <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '10px' }}>
             <div style={{ display: 'flex', gap: '6px' }}>
               {['🧱', '🧱', '🧱', '🧱', '🧱'].map((b, i) => (
-                <div key={i} className="stage-card-bounce" style={{ fontSize: '2.4rem', filter: 'drop-shadow(0 4px 10px rgba(0,0,0,0.4))' }}>
+                <div key={i} className="stage-card-bounce" style={{ fontSize: 'clamp(1.35rem, 6vw, 2.4rem)', filter: 'drop-shadow(0 4px 10px rgba(0,0,0,0.4))' }}>
                   {b}
                 </div>
               ))}
             </div>
             <div style={{ display: 'flex', gap: '6px', marginLeft: '24px' }}>
               {['🧱', '🧱', '🧱', '🧱'].map((b, i) => (
-                <div key={i} className="stage-card-bounce" style={{ fontSize: '2.4rem', filter: 'drop-shadow(0 4px 10px rgba(0,0,0,0.4))' }}>
+                <div key={i} className="stage-card-bounce" style={{ fontSize: 'clamp(1.35rem, 6vw, 2.4rem)', filter: 'drop-shadow(0 4px 10px rgba(0,0,0,0.4))' }}>
                   {b}
                 </div>
               ))}
             </div>
-            <div style={{ color: '#fed7aa', fontSize: '0.85rem', fontWeight: 600 }}>
+            <div style={{ color: '#4a315d', fontSize: '0.85rem', fontWeight: 600 }}>
               Alternating Brick Bond Pattern for Maximum Strength! 🏛️
             </div>
           </div>
@@ -465,7 +465,7 @@ export default function AnimatedStage({
                 }}
               >
                 <span style={{ fontSize: '2.5rem' }}>{card.icon}</span>
-                <span style={{ fontSize: '0.85rem', fontWeight: 700, color: 'white' }}>{card.title}</span>
+                <span style={{ fontSize: '0.85rem', fontWeight: 700, color: '#4a315d' }}>{card.title}</span>
               </div>
             ))}
           </div>
@@ -522,10 +522,10 @@ export default function AnimatedStage({
 
         {/* Scene Title in Stage */}
         <div style={{ textAlign: 'right' }}>
-          <h3 style={{ fontSize: '1.25rem', color: '#ffffff', fontWeight: 800 }}>
+          <h3 style={{ fontSize: '1.25rem', color: '#4a315d', fontWeight: 800 }}>
             {scene?.title || 'Learning Adventure'}
           </h3>
-          <p style={{ fontSize: '0.8rem', color: '#a5b4fc', marginTop: '2px' }}>
+          <p style={{ fontSize: '0.8rem', color: '#4a315d', marginTop: '2px' }}>
             Tap the stage elements to interact & explore! 👆
           </p>
         </div>

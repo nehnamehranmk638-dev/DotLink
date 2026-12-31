@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useEffectEvent, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { api } from '../../api';
 import AnimatedStage from './AnimatedStage';
@@ -13,7 +13,7 @@ export default function AnimatedLessonPlayer() {
   // Session & Bundle State
   const [session, setSession] = useState(null);
   const [sessionError, setSessionError] = useState('');
-  const [activeChild, setActiveChild] = useState(api.getActiveChild());
+  const [activeChild] = useState(() => api.getActiveChild());
   const [scenes, setScenes] = useState([]);
   const [currentSceneIdx, setCurrentSceneIdx] = useState(0);
   const [highlightedWords, setHighlightedWords] = useState([]);
@@ -49,7 +49,6 @@ export default function AnimatedLessonPlayer() {
   const [idlePaused, setIdlePaused] = useState(false);
   const [answerPending, setAnswerPending] = useState(false);
   const [answerError, setAnswerError] = useState('');
-  const lastInteractionRef = useRef(0);
   const completedQuestions = useRef(new Set());
   const practiceResponse = useRef(null);
   const busy = useRef(false);
@@ -77,47 +76,7 @@ export default function AnimatedLessonPlayer() {
   }, [paused, session, sessionId]);
   useEffect(() => () => { clearTimeout(feedbackTimer.current); }, []);
 
-  useEffect(() => {
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
-      window.speechSynthesis.getVoices();
-    }
-    initSession();
-    return () => {
-      if (window.speechSynthesis) {
-        window.speechSynthesis.cancel();
-      }
-    };
-  }, [sessionId]);
-
-  const initSession = async () => {
-    setSessionError('');
-    try {
-      const activeKid = api.getActiveChild();
-      setActiveChild(activeKid);
-
-      // Fetch session from db via router directly without redundant pre-call
-      const sessData = await api.getSessionDetails(sessionId);
-      if (!sessData.scenes?.length) throw new Error('This lesson has no scenes yet. Ask your parent to check it in Curriculum.');
-
-      setSession(sessData);
-      setScenes(sessData.scenes || []);
-      setRevisionBullets(sessData.revision_bullets || []);
-      setUnlockedBullets(sessData.unlocked_bullets || []);
-      setHighlightedWords(sessData.highlighted_words || []);
-      setInVideoQuestions(sessData.in_video_questions || []);
-
-      // If resuming after a pause and has unlocked bullets or last_scene_index > 0
-      if (sessData.is_resume && (sessData.unlocked_bullets.length > 0 || sessData.last_scene_index > 0)) {
-        setShowResumeModal(true);
-        setCurrentSceneIdx(sessData.last_scene_index || 0);
-      } else {
-        setCurrentSceneIdx(0);
-        speakScene(sessData.scenes[0]?.narration_text);
-      }
-    } catch (err) {
-      setSessionError(err.message || 'Could not load this lesson. Please try again.');
-    }
-  };
+  const [sessionAttempt, setSessionAttempt] = useState(0);
 
   // Speak Narration using Web SpeechSynthesis API with karaoke word-by-word tracking
   const speakScene = (text, rateOverride = null) => {
@@ -126,7 +85,7 @@ export default function AnimatedLessonPlayer() {
       fallbackIntervalRef.current = null;
     }
 
-    if (!text || !('speechSynthesis' in window)) {
+    if (!text || !window.speechSynthesis || !window.SpeechSynthesisUtterance) {
       setSpeechSupported(false);
       return;
     }
@@ -191,6 +150,33 @@ export default function AnimatedLessonPlayer() {
     window.speechSynthesis.speak(utterance);
   };
 
+  const narrateFirstScene = useEffectEvent(text => speakScene(text));
+
+  useEffect(() => {
+    let cancelled = false;
+    api.getSessionDetails(sessionId).then(data => {
+      if (cancelled) return;
+      if (!data.scenes?.length) throw new Error('This lesson has no scenes yet. Ask a parent to check Pick What to Learn.');
+      setSession(data);
+      setScenes(data.scenes);
+      setRevisionBullets(data.revision_bullets || []);
+      setUnlockedBullets(data.unlocked_bullets || []);
+      setHighlightedWords(data.highlighted_words || []);
+      setInVideoQuestions(data.in_video_questions || []);
+      const resume = Boolean(data.is_resume && (data.unlocked_bullets?.length || data.last_scene_index > 0));
+      setShowResumeModal(resume);
+      setCurrentSceneIdx(resume ? Math.min(data.last_scene_index || 0, data.scenes.length - 1) : 0);
+      if (!resume) narrateFirstScene(data.scenes[0].narration_text);
+    }).catch(err => {
+      if (!cancelled) setSessionError(err.message || 'Could not load this lesson. Please try again.');
+    });
+    return () => {
+      cancelled = true;
+      clearInterval(fallbackIntervalRef.current);
+      window.speechSynthesis?.cancel();
+    };
+  }, [sessionId, sessionAttempt]);
+
   const handleStopSpeaking = () => {
     if (window.speechSynthesis) {
       window.speechSynthesis.cancel();
@@ -221,7 +207,6 @@ export default function AnimatedLessonPlayer() {
   // Check 1: Click Highlighted Word
   const handleWordClick = async (wordObj) => {
     sound.playPop();
-    lastInteractionRef.current = Date.now();
     try {
       const res = await api.adaptiveInteract({
         session_id: sessionId,
@@ -324,7 +309,7 @@ export default function AnimatedLessonPlayer() {
     // Build map for highlighted concept keywords
     const highlightLookup = new Map();
     (highlightedWords || []).forEach((hw) => {
-      highlightLookup.set(hw.word.toLowerCase(), hw);
+      if (hw?.word) highlightLookup.set(hw.word.toLowerCase(), hw);
     });
 
     return words.map((w, idx) => {
@@ -341,7 +326,7 @@ export default function AnimatedLessonPlayer() {
             style={{
               margin: '0 4px',
               border: isCurrentlySpoken ? '2px solid #fef08a' : undefined,
-              boxShadow: isCurrentlySpoken ? '0 0 18px #fbbf24' : undefined,
+              boxShadow: isCurrentlySpoken ? '0 0 18px #905500' : undefined,
               transform: isCurrentlySpoken ? 'scale(1.15)' : undefined
             }}
             title={`Key Concept: ${hw.key_point}. Click to add to your Revision Sheet!`}
@@ -368,7 +353,7 @@ export default function AnimatedLessonPlayer() {
   };
 
   return (
-    <div style={{ maxWidth: '1200px', margin: '0 auto', padding: '24px', position: 'relative' }}>
+    <div style={{ maxWidth: '1200px', margin: '0 auto', padding: 'clamp(0px, 4vw - 14px, 24px)', position: 'relative' }}>
       {flow.remediationPopup}
       <StudentInactivity paused={flow.isRemediating || showResumeModal || !session}
         onPause={() => { setIdlePaused(true); handleStopSpeaking(); }}
@@ -377,7 +362,7 @@ export default function AnimatedLessonPlayer() {
       <div inert={flow.isRemediating || idlePaused ? true : undefined}>
       {/* Top Session Bar */}
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px', flexWrap: 'wrap', gap: '12px' }}>
-        <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap',  alignItems: 'center', gap: '12px' }}>
           <button className="btn btn-secondary" onClick={handlePauseAndExit}>
             ⏸ Pause & Save Lesson
           </button>
@@ -394,9 +379,9 @@ export default function AnimatedLessonPlayer() {
           </button>
         </div>
 
-        <div style={{ display: 'flex', alignItems: 'center', gap: '14px' }}>
+        <div style={{ display: 'flex', flexWrap: 'wrap',  alignItems: 'center', gap: '14px' }}>
           <span style={{ fontSize: '0.95rem', color: 'var(--text-muted)', fontWeight: 600 }}>
-            Scene {currentSceneIdx + 1} of {scenes.length || 4}
+            {scenes.length > 0 && <>Scene {currentSceneIdx + 1} of {scenes.length}</>}
           </span>
           <button
             className="btn btn-primary"
@@ -418,10 +403,13 @@ export default function AnimatedLessonPlayer() {
       {sessionError ? (
         <div role="alert" className="glass-panel" style={{ padding: '32px' }}>
           <p>{sessionError}</p>
-          <button className="btn btn-primary" onClick={initSession}>Try opening lesson again</button>
+          <button className="btn btn-primary" onClick={() => {
+            setSessionError('');
+            setSessionAttempt(n => n + 1);
+          }}>Try opening lesson again</button>
         </div>
       ) : currentScene ? (
-        <div className="glass-panel-elevated" style={{ padding: '28px', minHeight: '520px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
+        <div className="glass-panel-elevated" style={{ padding: 'clamp(10px, 3vw, 24px)', minHeight: '520px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
           {/* Dynamic Anime.js Animated Educational Stage */}
           <AnimatedStage
             scene={currentScene}
@@ -430,26 +418,23 @@ export default function AnimatedLessonPlayer() {
             mascotName={session?.mascot_name || activeChild?.mascot_name || 'Luna the Owl'}
             isSpeaking={isSpeaking}
             subjectTag={session?.subject_tag || 'Maths'}
-            onInteraction={() => {
-              lastInteractionRef.current = Date.now();
-            }}
           />
 
           {/* Interactive Narration & Voice Controls */}
-          <div style={{ background: 'rgba(15, 23, 42, 0.75)', padding: '24px', borderRadius: 'var(--radius-md)', border: '1px solid rgba(165, 180, 252, 0.2)', marginBottom: '24px', boxShadow: 'inset 0 2px 10px rgba(0,0,0,0.3)' }}>
+          <div style={{ background: '#f6f0ff', padding: 'clamp(10px, 3vw, 24px)', borderRadius: 'var(--radius-md)', border: '1px solid rgba(165, 180, 252, 0.2)', marginBottom: '24px', boxShadow: '0 3px 0 #e6d5fa' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap',  alignItems: 'center', gap: '8px' }}>
                 <span style={{ fontSize: '0.85rem', fontWeight: 800, color: 'var(--color-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
                   🎙 Companion Voice Narration
                 </span>
-                <span style={{ fontSize: '0.78rem', color: '#c7d2fe', background: 'rgba(99, 102, 241, 0.2)', padding: '2px 8px', borderRadius: '6px' }}>
+                <span style={{ fontSize: '0.78rem', color: '#4a315d', background: 'rgba(99, 102, 241, 0.2)', padding: '2px 8px', borderRadius: '6px' }}>
                   Click glowing words to unlock stars! ⭐
                 </span>
               </div>
 
               {/* Voice Speed & Playback Controls */}
-              <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-                <div style={{ display: 'flex', background: 'rgba(30, 41, 59, 0.8)', borderRadius: '8px', padding: '2px', border: '1px solid var(--border-subtle)' }}>
+              <div style={{ display: 'flex', flexWrap: 'wrap',  alignItems: 'center', gap: '8px' }}>
+                <div style={{ display: 'flex', background: '#fff', borderRadius: '8px', padding: '2px', border: '1px solid var(--border-subtle)' }}>
                   {[
                     { label: '0.85x', rate: 0.85 },
                     { label: '1.0x', rate: 0.95 },
@@ -464,7 +449,7 @@ export default function AnimatedLessonPlayer() {
                         fontSize: '0.75rem',
                         fontWeight: 700,
                         background: Math.abs(speechRate - spd.rate) < 0.05 ? 'var(--color-primary)' : 'transparent',
-                        color: 'white',
+                        color: Math.abs(speechRate - spd.rate) < 0.05 ? 'white' : 'var(--text-main)',
                         border: 'none',
                         borderRadius: '6px',
                         cursor: 'pointer'
@@ -479,13 +464,14 @@ export default function AnimatedLessonPlayer() {
                   className="btn btn-secondary"
                   style={{ padding: '6px 14px', fontSize: '0.85rem', fontWeight: 700 }}
                   onClick={handleReplayNarration}
+                  disabled={!speechSupported}
                 >
-                  🔊 Listen
+                  {speechSupported ? '🔊 Listen' : 'Voice unavailable'}
                 </button>
                 {isSpeaking && (
                   <button
                     className="btn btn-secondary"
-                    style={{ padding: '6px 14px', fontSize: '0.85rem', color: '#fca5a5', fontWeight: 700 }}
+                    style={{ padding: '6px 14px', fontSize: '0.85rem', color: '#91283b', fontWeight: 700 }}
                     onClick={handleStopSpeaking}
                   >
                     ⏹ Pause Voice
@@ -495,13 +481,13 @@ export default function AnimatedLessonPlayer() {
             </div>
 
             {/* Karaoke Highlighted Narration Text */}
-            <p style={{ fontSize: '1.28rem', lineHeight: '2.1', color: '#f8fafc', fontWeight: 500 }}>
+            <p style={{ fontSize: '1.28rem', lineHeight: '2.1', color: 'var(--text-main)', fontWeight: 500 }}>
               {renderInteractiveNarration(currentScene.narration_text)}
             </p>
           </div>
 
           {/* Player Navigation Buttons */}
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px',  justifyContent: 'space-between', alignItems: 'center' }}>
             <button
               className="btn btn-secondary"
               disabled={currentSceneIdx === 0}
@@ -549,7 +535,7 @@ export default function AnimatedLessonPlayer() {
                 <p style={{ color: 'var(--text-dim)', textAlign: 'center' }}>No revision bullets unlocked yet. Ready to learn!</p>
               ) : (
                 unlockedBullets.map((b, idx) => (
-                  <div key={idx} style={{ background: 'rgba(15, 23, 42, 0.7)', border: '1px solid #10b981', padding: '14px 18px', borderRadius: 'var(--radius-sm)', display: 'flex', gap: '12px', alignItems: 'center' }}>
+                  <div key={idx} style={{ background: '#f6f0ff', border: '1px solid #10b981', padding: '14px 18px', borderRadius: 'var(--radius-sm)', display: 'flex', gap: '12px', alignItems: 'center' }}>
                     <span style={{ color: '#10b981', fontSize: '1.2rem' }}>✓</span>
                     <span style={{ fontSize: '0.95rem' }}>{b.text}</span>
                   </div>
@@ -575,7 +561,7 @@ export default function AnimatedLessonPlayer() {
       {activeQuestion && (
         <div className="modal-overlay">
           <div className="glass-panel modal-content" style={{ maxWidth: '600px' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px',  justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
               <span className="badge badge-accent">Mid-Lesson Check</span>
               {buttonLocked && (
                 <span className="badge badge-warning" style={{ background: '#f59e0b', color: '#111827' }}>
@@ -593,13 +579,13 @@ export default function AnimatedLessonPlayer() {
             {evaluationFeedback === 'practice' && <p role="status">Let’s try the same question with our new steps.</p>}
             {explanationText && <button className="btn btn-primary" style={{ minHeight: 56 }} onClick={finishQuestion}>Continue →</button>}
             {hintText && (
-              <div style={{ background: 'rgba(245, 158, 11, 0.15)', border: '1px solid #f59e0b', color: '#fde68a', padding: '12px', borderRadius: 'var(--radius-sm)', marginBottom: '16px', fontSize: '0.9rem' }}>
+              <div style={{ background: 'rgba(245, 158, 11, 0.15)', border: '1px solid #f59e0b', color: '#804500', padding: '12px', borderRadius: 'var(--radius-sm)', marginBottom: '16px', fontSize: '0.9rem' }}>
                 💡 <strong>Hint:</strong> {hintText}
               </div>
             )}
 
             {explanationText && (
-              <div style={{ background: 'rgba(56, 189, 248, 0.15)', border: '1px solid #38bdf8', color: '#bae6fd', padding: '12px', borderRadius: 'var(--radius-sm)', marginBottom: '16px', fontSize: '0.9rem' }}>
+              <div style={{ background: 'rgba(56, 189, 248, 0.15)', border: '1px solid #38bdf8', color: '#15527b', padding: '12px', borderRadius: 'var(--radius-sm)', marginBottom: '16px', fontSize: '0.9rem' }}>
                 📘 <strong>Explanation:</strong> {explanationText}
               </div>
             )}
@@ -620,7 +606,7 @@ export default function AnimatedLessonPlayer() {
                       ? evaluationFeedback === 'correct'
                         ? 'rgba(16, 185, 129, 0.3)'
                         : 'rgba(164, 183, 134, 0.2)'
-                      : 'rgba(15, 23, 42, 0.7)',
+                      : '#f6f0ff',
                     borderColor: selectedAnswer === opt
                       ? evaluationFeedback === 'correct' ? '#10b981' : '#a4b786'
                       : 'var(--border-subtle)'
@@ -657,7 +643,7 @@ export default function AnimatedLessonPlayer() {
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
+            <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px',  justifyContent: 'space-between', alignItems: 'center', marginBottom: '20px' }}>
               <h3>📝 Revision Sheet</h3>
               <button className="btn btn-secondary" style={{ padding: '4px 10px' }} onClick={() => setDrawerOpen(false)}>✕</button>
             </div>
@@ -676,7 +662,7 @@ export default function AnimatedLessonPlayer() {
                   <div
                     key={idx}
                     style={{
-                      background: 'rgba(15, 23, 42, 0.7)',
+                      background: '#f6f0ff',
                       border: idx === justUnlockedIndex ? '2px solid #ec4899' : '1px solid var(--border-subtle)',
                       padding: '14px',
                       borderRadius: 'var(--radius-sm)'

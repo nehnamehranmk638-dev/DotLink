@@ -276,7 +276,8 @@ function BookContents({ folder, book, child, path, select, notify }) {
             const expanded = shortChapter || path.topic === topic.id;
             return (
               <div key={topic.id} className="pick-topic">
-                <LibraryRow book={book} chapter={chapter} topic={topic} expanded={expanded} disableDelete={checking}
+                <LibraryRow book={book} chapter={chapter} topic={topic} expanded={expanded}
+                  disableDelete={checking || topic.status === 'generating'}
                   onDeleted={message => removeTopic(topic, message)}
                   onOpen={shortChapter ? undefined : () => select({ ...path, topic: expanded ? null : topic.id }, true)}>
                   {shortChapter ? chapter.title : <>

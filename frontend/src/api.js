@@ -27,6 +27,7 @@ function getAuthHeader() {
 const library = new Map();
 const libraryLifetime = 2 * 60 * 1000;
 let libraryToken;
+let openedSession;
 function currentLibrary() {
   const token = storage.getItem('dotlink_token');
   if (token !== libraryToken) {
@@ -137,6 +138,7 @@ export const api = {
   },
 
   logout() {
+    openedSession = undefined;
     library.clear();
     libraryToken = undefined;
     storage.removeItem('dotlink_token');
@@ -160,14 +162,7 @@ export const api = {
 
   // Children
   async getChildren() {
-    const res = await request(`/children`, {
-      headers: { ...getAuthHeader() }
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(formatErrorMessage(err, 'Failed to fetch children'));
-    }
-    return res.json();
+    return readList('/children', 'Failed to fetch children');
   },
 
   async createChild(childData) {
@@ -425,17 +420,11 @@ export const api = {
   },
 
   async getPlayTopics(childId) {
-    const res = await request(`/play/topics/${childId}`, {
-      headers: { ...getAuthHeader() }
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(formatErrorMessage(err, 'Could not load lessons'));
-    }
-    return res.json();
+    return readList(`/play/topics/${encodeURIComponent(childId)}`, 'Could not load lessons');
   },
 
   async startOrResumeSession(childId, topicId) {
+    const owner = storage.getItem('dotlink_token');
     const res = await request(`/sessions/start-or-resume`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
@@ -445,10 +434,23 @@ export const api = {
       const err = await res.json().catch(() => ({}));
       throw new Error(formatErrorMessage(err, 'Failed to start/resume session'));
     }
-    return res.json();
+    const data = await res.json();
+    if (owner !== storage.getItem('dotlink_token')) throw new Error('Your login has changed. Please reload.');
+    if (data.child_id === childId && data.topic_id === topicId && data.lesson_bundle?.highlighted_words) {
+      openedSession = { owner, data, expires: Date.now() + 15000 };
+    }
+    return data;
   },
 
   async getSessionDetails(sessionId) {
+    // Share the start response only with this navigation, including StrictMode's second mount.
+    const recent = openedSession;
+    if (recent && recent.data.session_id === sessionId && recent.expires > Date.now()
+        && recent.owner === storage.getItem('dotlink_token') && recent.data.child_id === api.getActiveChild()?.id) {
+      queueMicrotask(() => { if (openedSession === recent) openedSession = undefined; });
+      const { lesson_bundle, ...session } = recent.data;
+      return { ...session, ...lesson_bundle };
+    }
     const res = await request(`/sessions/${sessionId}/details`, { headers: getAuthHeader() });
     if (!res.ok) {
       const err = await res.json().catch(() => ({}));
@@ -519,14 +521,7 @@ export const api = {
   },
 
   async getAnalytics(childId) {
-    const res = await request(`/api/analytics/${childId}`, {
-      headers: { ...getAuthHeader() }
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(formatErrorMessage(err, 'Failed to fetch analytics'));
-    }
-    return res.json();
+    return readList(`/api/analytics/${encodeURIComponent(childId)}`, 'Failed to fetch analytics');
   },
 
   getLiveStreamUrl(childId) {

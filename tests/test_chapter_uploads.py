@@ -56,6 +56,60 @@ async def send(client, docs, book=None, subject="English"):
 
 
 @pytest.mark.asyncio
+async def test_delete_topic_safeguards_rebuild_and_last_topic(family):
+    client, learner, db = family
+    upload = (await send(client, [(1, "Rain", pdf("Chapter 1: Rain"))])).json()
+    book, first = upload["textbook_id"], upload["topics"][0]["id"]
+    other = str(uuid.uuid4())
+    await db.execute("""INSERT INTO topics
+        (id,textbook_id,chapter_number,chapter_name,topic_number,name,subject_tag,start_page,end_page,status)
+        VALUES (?,?,1,'Rain',2,'Storms','English',1,1,'generating')""", (other, book))
+    await db.execute("INSERT INTO sessions (id,child_id,topic_id,status) VALUES (?,?,?,'paused')",
+                     (str(uuid.uuid4()), learner, other))
+    await db.commit()
+    url = f"/textbooks/{book}/chapters/1/topics/"
+    assert (await client.delete(url + other)).status_code == 409
+    assert (await client.delete(url + first + "?last_topic=true")).status_code == 409
+    await db.execute("UPDATE topics SET status='chunked' WHERE id=?", (other,))
+    await db.commit()
+    assert (await client.delete(url + other)).json() == {"deleted": other, "chapter_deleted": False}
+    assert (await client.delete(url + other)).status_code == 409
+    assert not await (await db.execute("SELECT id FROM sessions WHERE topic_id=?", (other,))).fetchone()
+    assert (await client.get(f"/topics/{first}/source-pages")).status_code == 200
+    rebuilt = await client.post(f"/textbooks/{book}/rebuild-topics?current_topic_id={first}")
+    assert rebuilt.status_code == 200, rebuilt.text
+    topics = (await client.get(f"/textbooks/{book}/topics")).json()
+    assert len(topics) == 1 and topics[0]["name"] != "Storms"
+    last = url + topics[0]["id"]
+    assert (await client.delete(last)).status_code == 409
+    assert (await client.delete(last + "?last_topic=true")).json()["chapter_deleted"]
+    assert (await client.get(f"/textbooks/{book}/topics")).json() == []
+    assert (await client.get("/textbooks")).json()[0]["id"] == book
+
+
+@pytest.mark.asyncio
+async def test_study_session_reuses_matching_details_and_analytics_reads(family):
+    from app.services.analytics_engine import calculate_parent_analytics
+    client, learner, db = family
+    topic = (await send(client, [(1, "Rain", pdf("Chapter 1: Rain"))])).json()["topics"][0]["id"]
+    await db.execute("INSERT INTO lesson_bundles (id,topic_id,scenes_json) VALUES (?,?,?)",
+                     (str(uuid.uuid4()), topic, '[{"title":"Heavy rain"}]'))
+    await db.commit()
+    response = await client.post("/sessions/start-or-resume", json={"child_id": learner, "topic_id": topic})
+    assert response.status_code == 200, response.text
+    started = response.json()
+    details = (await client.get(f"/sessions/{started['session_id']}/details")).json()
+    bundle = started.pop("lesson_bundle")
+    assert details == {**started, **bundle}
+    assert details["highlighted_words"][0]["word"] == "rain"
+    statements = []
+    await db.set_trace_callback(statements.append)
+    analytics = await calculate_parent_analytics(learner, db)
+    assert len(statements) == 4
+    assert len(analytics["charts"]["accuracy"]["labels"]) == 7
+
+
+@pytest.mark.asyncio
 async def test_picker_reads_only_one_book_in_one_query_with_learner_progress(family, monkeypatch):
     from app.routers import play
     from unittest.mock import AsyncMock

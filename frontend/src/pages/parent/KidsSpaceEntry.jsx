@@ -2,18 +2,17 @@ import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import QRCode from 'qrcode';
 import { api } from '../../api';
+import StudyHeader from '../child/StudyHeader';
 
 export default function KidsSpaceEntry() {
   const navigate = useNavigate();
-  const [activeChild, setActiveChild] = useState(api.getActiveChild());
+  const [activeChild] = useState(() => api.getActiveChild());
   const [qrDataUrl, setQrDataUrl] = useState('');
 
   useEffect(() => {
-    const kid = api.getActiveChild();
-    if (kid) {
-      setActiveChild(kid);
+    if (activeChild) {
       // Generate actual scannable QR code directing to that parent's child study page
-      const playUrl = `${window.location.origin}/play?child_id=${encodeURIComponent(kid.id)}`;
+      const playUrl = `${window.location.origin}/play?child_id=${encodeURIComponent(activeChild.id)}`;
       QRCode.toDataURL(playUrl, {
         width: 160,
         margin: 1,
@@ -25,7 +24,7 @@ export default function KidsSpaceEntry() {
       .then((url) => setQrDataUrl(url))
       .catch((err) => console.error(err));
     }
-  }, []);
+  }, [activeChild]);
 
   const handleGoToKidsSpace = () => {
     navigate('/play');
@@ -42,27 +41,8 @@ export default function KidsSpaceEntry() {
       justifyContent: 'center',
       padding: '2rem 1rem'
     }}>
-      {/* Top Bar */}
-      <div style={{ maxWidth: '480px', width: '100%', display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
-        <button
-          onClick={() => navigate('/dashboard')}
-          style={{
-            backgroundColor: 'white',
-            color: '#45335d',
-            border: 'none',
-            borderRadius: '9999px',
-            padding: '8px 18px',
-            fontWeight: 700,
-            cursor: 'pointer',
-            boxShadow: '0 4px 10px rgba(0,0,0,0.1)'
-          }}
-        >
-          ← Parent Hub
-        </button>
-
-        <span style={{ backgroundColor: 'white', color: '#45335d', padding: '6px 14px', borderRadius: '9999px', fontWeight: 800, fontSize: '0.85rem' }}>
-          ⭐ {activeChild?.name || 'Explorer'}
-        </span>
+      <div style={{ width: 'min(100%, 480px)' }}>
+        <StudyHeader child={activeChild} />
       </div>
 
       {/* Main Card */}

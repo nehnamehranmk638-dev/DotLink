@@ -33,16 +33,13 @@ export default function CurriculumReview() {
 
   const loadTopicData = async () => {
     try {
-      const t = await api.getTopic(topicId);
+      const [t, b, q, sp] = await Promise.all([
+        api.getTopic(topicId), api.getLessonBundle(topicId),
+        api.getQuestions(topicId), api.getSourcePages(topicId),
+      ]);
       setTopic(t);
-
-      const b = await api.getLessonBundle(topicId);
       setBundle(b);
-
-      const q = await api.getQuestions(topicId);
       setQuestions(q);
-
-      const sp = await api.getSourcePages(topicId);
       const spMap = {};
       sp.forEach((p) => {
         spMap[p.page_number] = p.text;

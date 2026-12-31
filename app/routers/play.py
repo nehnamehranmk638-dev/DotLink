@@ -18,6 +18,7 @@ async def _study_rows(db, parent_id, child_id, textbook_id=None):
     cursor = await db.execute(f"""
         WITH outline AS (
             SELECT p.consent_given, c.id AS learner, b.id AS owned_book, b.grade, b.title AS textbook_title,
+                   b.created_at AS book_created,
                    t.id, t.textbook_id, t.chapter_number, t.chapter_title, t.chapter_name, t.topic_number,
                    t.name, t.description, t.subject_tag, t.start_page, t.end_page, t.status, t.version
             FROM profiles p
@@ -133,37 +134,54 @@ async def get_play_topics(child_id: str, parent: dict = Depends(get_current_pare
     db = await get_db()
     try:
         child = await verify_child_ownership(child_id, parent["id"], db)
-        topics = await get_child_topics_with_lock_state(child_id, db, parent_id=parent["id"])
-        chapter_cursor = await db.execute("""
-            SELECT t.textbook_id, t.chapter_number, MAX(t.chapter_title) as chapter_title,
-                   MAX(t.subject_tag) as subject_tag
-            FROM topics t JOIN textbooks tb ON tb.id = t.textbook_id
-            WHERE tb.parent_id = ? GROUP BY t.textbook_id, t.chapter_number, tb.created_at
-            ORDER BY tb.created_at, t.chapter_number
-        """, (parent["id"],))
-        chapters = [dict(row) for row in await chapter_cursor.fetchall()]
-        # Show that a generated lesson exists without granting access before
-        # approval. Replacement drafts stay out of the child's live chapter.
-        pending_cursor = await db.execute("""
-            SELECT t.id, t.name, t.chapter_number, t.chapter_title, t.topic_number,
-                   t.subject_tag, t.start_page, t.end_page, t.textbook_id, t.version,
-                   tb.title AS textbook_title
-            FROM topics t JOIN textbooks tb ON tb.id = t.textbook_id
-            WHERE tb.parent_id = ? AND t.status = 'needs_review'
-              AND EXISTS (SELECT 1 FROM lesson_bundles lb WHERE lb.topic_id = t.id)
-              AND t.version = (SELECT MAX(latest.version) FROM topics latest
-                  WHERE latest.textbook_id = t.textbook_id AND latest.chapter_number = t.chapter_number)
-              AND NOT EXISTS (SELECT 1 FROM topics live
-                  WHERE live.textbook_id = t.textbook_id AND live.chapter_number = t.chapter_number
-                    AND live.version < t.version AND live.status = 'approved')
-            ORDER BY tb.created_at DESC, t.chapter_number, t.topic_number
-        """, (parent["id"],))
+        # Derive the chapter list and any pending lessons from the same snapshot
+        # as progress, without two further round trips to the database.
+        rows = await _study_rows(db, parent["id"], child_id)
+        topics = _playable_topics(rows)
         existing_ids = {t["id"] for t in topics}
-        pending_lessons = [dict(row, status="approved", is_pending_review=False, is_unlocked=True)
-                           for row in await pending_cursor.fetchall() if row["id"] not in existing_ids]
+        groups = {}
+        for row in rows:
+            if row["id"]:
+                groups.setdefault((row["textbook_id"], row["chapter_number"]), []).append(row)
+
+        chapters, pending_lessons = [], []
+        ordered = sorted(groups.items(), key=lambda item: (item[1][0]["book_created"] or "", item[0][1]))
+        for (book, number), group in ordered:
+            chapters.append({
+                "textbook_id": book, "chapter_number": number,
+                "chapter_title": max((r["chapter_title"] for r in group if r["chapter_title"]), default=None),
+                "subject_tag": max((r["subject_tag"] for r in group if r["subject_tag"]), default=None),
+            })
+            latest = max(r["version"] for r in group)
+            if any(r["status"] == "approved" and r["version"] < latest for r in group):
+                continue
+            for row in group:
+                if (row["version"] == latest and row["status"] == "needs_review"
+                        and row["has_lesson"] and row["id"] not in existing_ids):
+                    pending = {k: row[k] for k in ("id", "name", "chapter_number", "chapter_title",
+                               "topic_number", "subject_tag", "start_page", "end_page", "textbook_id",
+                               "version", "textbook_title")}
+                    pending_lessons.append(dict(pending, status="approved", is_pending_review=False, is_unlocked=True))
         return {"child": child, "topics": topics, "chapters": chapters, "pending_lessons": pending_lessons}
     finally:
         await db.close()
+
+def _highlighted_words(scenes):
+    highlighted = []
+    for scene in scenes:
+        if scene.get("highlighted_words"):
+            highlighted.extend(scene["highlighted_words"])
+            continue
+        title = scene.get("title") or ""
+        words = title.split()
+        if words:
+            highlighted.append({
+                "word": words[-1],
+                "key_point": f"Important concept from {title}",
+                "scene_num": scene.get("scene_num", 1)
+            })
+    return highlighted
+
 
 @router.post("/sessions/start-or-resume")
 async def start_or_resume_session(
@@ -179,24 +197,17 @@ async def start_or_resume_session(
         await verify_child_ownership(req.child_id, parent["id"], db)
 
         cursor = await db.execute("""
-            SELECT t.*, tb.parent_id
+            SELECT t.subject_tag, lb.topic_id, lb.scenes_json, lb.revision_bullets_json, lb.mini_game_config
             FROM topics t
             JOIN textbooks tb ON t.textbook_id = tb.id
-            WHERE t.id = ?
-        """, (req.topic_id,))
-        topic = await cursor.fetchone()
-        if not topic or topic["parent_id"] != parent["id"]:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Topic not found or does not belong to parent."
-            )
-        cursor = await db.execute("SELECT * FROM lesson_bundles WHERE topic_id = ?", (req.topic_id,))
+            LEFT JOIN lesson_bundles lb ON lb.topic_id = t.id
+            WHERE t.id = ? AND tb.parent_id = ?
+        """, (req.topic_id, parent["id"]))
         bundle_row = await cursor.fetchone()
         if not bundle_row:
-            raise HTTPException(
-                status_code=status.HTTP_404_NOT_FOUND,
-                detail="Lesson bundle not found for this topic."
-            )
+            raise HTTPException(404, "Topic not found or does not belong to parent.")
+        if not bundle_row["topic_id"]:
+            raise HTTPException(404, "Lesson bundle not found for this topic.")
 
         scenes = json.loads(bundle_row["scenes_json"])
         all_bullets = json.loads(bundle_row["revision_bullets_json"])
@@ -237,47 +248,36 @@ async def start_or_resume_session(
             is_resume = (last_idx > 0 or unlocked_count > 0 or existing_sess["status"] == "paused")
 
             await db.execute("UPDATE sessions SET status = 'active' WHERE id = ?", (sess_id,))
-            await db.commit()
-
-            unlocked_bullets = all_bullets[:unlocked_count]
-            return {
-                "session_id": sess_id,
-                "status": "active",
-                "is_resume": is_resume,
-                "last_scene_index": last_idx,
-                "unlocked_bullets_count": unlocked_count,
-                "unlocked_bullets": unlocked_bullets,
-                "lesson_bundle": {
-                    "scenes": scenes,
-                    "revision_bullets": all_bullets,
-                    "mini_game_config": mini_game
-                },
-                "in_video_questions": in_video_questions
-            }
         else:
             sess_id = str(uuid.uuid4())
+            last_idx = unlocked_count = 0
+            is_resume = False
             await db.execute("""
                 INSERT INTO sessions (id, child_id, topic_id, status, last_scene_index, unlocked_bullets_count, active_focus_seconds)
                 VALUES (?, ?, ?, 'active', 0, 0, 0)
             """, (sess_id, req.child_id, req.topic_id))
-            await db.commit()
-
-            return {
-                "session_id": sess_id,
-                "status": "active",
-                "is_resume": False,
-                "last_scene_index": 0,
-                "unlocked_bullets_count": 0,
-                "unlocked_bullets": [],
-                "lesson_bundle": {
-                    "scenes": scenes,
-                    "revision_bullets": all_bullets,
-                    "mini_game_config": mini_game
-                },
-                "in_video_questions": in_video_questions
-            }
+        await db.commit()
+        return {
+            "session_id": sess_id,
+            "child_id": req.child_id,
+            "topic_id": req.topic_id,
+            "subject_tag": bundle_row["subject_tag"],
+            "status": "active",
+            "is_resume": is_resume,
+            "last_scene_index": last_idx,
+            "unlocked_bullets_count": unlocked_count,
+            "unlocked_bullets": all_bullets[:unlocked_count],
+            "lesson_bundle": {
+                "scenes": scenes,
+                "revision_bullets": all_bullets,
+                "highlighted_words": _highlighted_words(scenes),
+                "mini_game_config": mini_game
+            },
+            "in_video_questions": in_video_questions
+        }
     finally:
         await db.close()
+
 
 @router.get("/sessions/{id}/details")
 async def get_session_details(id: str, parent: dict = Depends(get_current_parent)):
@@ -285,9 +285,10 @@ async def get_session_details(id: str, parent: dict = Depends(get_current_parent
     db = await get_db()
     try:
         cursor = await db.execute("""
-            SELECT s.*, c.parent_id, c.name as child_name, c.mascot_name
+            SELECT s.*, c.parent_id, c.name as child_name, c.mascot_name, t.subject_tag
             FROM sessions s
             JOIN children c ON s.child_id = c.id
+            JOIN topics t ON t.id = s.topic_id
             WHERE s.id = ?
         """, (id,))
         session = await cursor.fetchone()
@@ -321,20 +322,6 @@ async def get_session_details(id: str, parent: dict = Depends(get_current_parent
                 "source_page": r["source_page"]
             })
 
-        highlighted_words = []
-        for s in scenes:
-            if s.get("highlighted_words"):
-                highlighted_words.extend(s["highlighted_words"])
-                continue
-            title = s.get("title", "")
-            words = title.split()
-            if words:
-                highlighted_words.append({
-                    "word": words[-1],
-                    "key_point": f"Important concept from {title}",
-                    "scene_num": s.get("scene_num", 1)
-                })
-
         unlocked_count = session["unlocked_bullets_count"]
         unlocked_bullets = bullets[:unlocked_count]
         is_resume = (session["last_scene_index"] > 0 or unlocked_count > 0 or session["status"] == "paused")
@@ -343,6 +330,7 @@ async def get_session_details(id: str, parent: dict = Depends(get_current_parent
             "session_id": session["id"],
             "child_id": session["child_id"],
             "topic_id": session["topic_id"],
+            "subject_tag": session["subject_tag"],
             "status": session["status"],
             "is_resume": is_resume,
             "last_scene_index": session["last_scene_index"],
@@ -350,7 +338,7 @@ async def get_session_details(id: str, parent: dict = Depends(get_current_parent
             "unlocked_bullets": unlocked_bullets,
             "scenes": scenes,
             "revision_bullets": bullets,
-            "highlighted_words": highlighted_words,
+            "highlighted_words": _highlighted_words(scenes),
             "in_video_questions": in_video_questions,
             "mini_game_config": mini_game
         }

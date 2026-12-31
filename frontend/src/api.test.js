@@ -26,6 +26,7 @@ it('uses live login and textbook reads in the isolated cloud preview, blocking e
   await expect(api.uploadAndChunkTextbook(new FormData())).rejects.toThrow('view-only');
   await expect(api.deleteTextbook('book')).rejects.toThrow('view-only');
   await expect(api.deleteChapter('book', 2, 'topic')).rejects.toThrow('view-only');
+  await expect(api.deleteTopic('book', 1, 'topic', false)).rejects.toThrow('view-only');
   await expect(api.rebuildTopics('book', 'topic')).rejects.toThrow('view-only');
   await expect(api.generateLesson('topic')).rejects.toThrow('view-only');
   await expect(api.generateLesson('topic', { onlyIfMissing: true })).rejects.toThrow('view-only');
@@ -78,6 +79,23 @@ it('discards library responses that started before a deletion', async () => {
   expect(api.cachedTopics('a')).toBeUndefined();
 });
 
+it('reuses the lesson on navigation and gets fresh session details on a later visit', async () => {
+  const { api } = await import('./api');
+  const data = { child_id: 'kid', topic_id: 'topic', session_id: 's',
+    lesson_bundle: { scenes: [{ title: 'Shapes' }], highlighted_words: [] } };
+  const fetchMock = vi.fn().mockResolvedValueOnce({ ok: true, json: async () => data })
+    .mockResolvedValue({ ok: true, json: async () => ({ last_scene_index: 2 }) });
+  vi.stubGlobal('fetch', fetchMock);
+  api.setActiveChild({ id: 'kid' });
+  await api.startOrResumeSession('kid', 'topic');
+  const results = await Promise.all([api.getSessionDetails('s'), api.getSessionDetails('s')]);
+  expect(results[0].scenes).toEqual(data.lesson_bundle.scenes);
+  expect(results[1]).toEqual(results[0]);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+  expect((await api.getSessionDetails('s')).last_scene_index).toBe(2);
+  api.logout();
+});
+
 it('invalidates the saved outline after chapter edits and a rebuild', async () => {
   const { api } = await import('./api');
   const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => [{ id: 'topic' }] });
@@ -85,6 +103,9 @@ it('invalidates the saved outline after chapter edits and a rebuild', async () =
   await api.getTopics('book');
   expect(api.cachedTopics('book')).toEqual([{ id: 'topic' }]);
   await api.deleteChapter('book', 1, 'topic');
+  expect(api.cachedTopics('book')).toBeUndefined();
+  await api.getTopics('book');
+  await api.deleteTopic('book', 1, 'topic', false);
   expect(api.cachedTopics('book')).toBeUndefined();
   await api.getTopics('book');
   await api.rebuildTopics('book', 'topic');

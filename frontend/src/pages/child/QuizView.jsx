@@ -8,6 +8,7 @@ export default function QuizView() {
   const { sessionId } = useParams();
   const navigate = useNavigate();
   const [quizSet, setQuizSet] = useState('quiz_a');
+  const [retry, setRetry] = useState(0);
   const [questions, setQuestions] = useState([]), [currentIdx, setCurrentIdx] = useState(0);
   const [answersLog, setAnswersLog] = useState([]), [loading, setLoading] = useState(true);
   const [lockCountdown, setLockCountdown] = useState(3);
@@ -20,14 +21,23 @@ export default function QuizView() {
   const flow = useRemediationFlow({ reduceMotion: localStorage.getItem('dotlink_reduce_motion') === 'true', soundEnabled: localStorage.getItem('dotlink_sound') === 'true' });
   const paused = flow.isRemediating || idlePaused || answerPending;
   const buttonLocked = lockCountdown > 0 || paused || evaluationFeedback === 'correct' || !!explanationText;
+  function restartQuiz(set) {
+    setLoading(true);
+    setQuizSet(set);
+    setQuizResult(null);
+    setCurrentIdx(0);
+    setAnswersLog([]);
+    setError('');
+    setQuestions([]);
+    setRetry(n => n + 1);
+  }
   useEffect(() => {
     let cancelled = false;
-    setLoading(true); setQuizResult(null); setCurrentIdx(0); setAnswersLog([]); setError('');
     api.getQuizQuestions(sessionId, quizSet).then(list => {
       if (!cancelled) { setQuestions(list); setLockCountdown(3); clock.current = 0; }
     }).catch(err => { if (!cancelled) setError(err.message); }).finally(() => { if (!cancelled) setLoading(false); });
     return () => { cancelled = true; clearTimeout(nextTimer.current); };
-  }, [sessionId, quizSet]);
+  }, [sessionId, quizSet, retry]);
   useEffect(() => {
     if (paused || loading || quizResult || evaluationFeedback === 'correct' || explanationText) return;
     let last = performance.now();
@@ -84,6 +94,13 @@ export default function QuizView() {
   };
   const currentQ = questions[currentIdx];
   if (loading) return <p style={{ padding: 32 }}>Preparing your quiz…</p>;
+  if (!questions.length) return (
+    <section className="study-paper study-message" role="alert">
+      <p>{error || 'This quiz is not ready yet.'}</p>
+      <button type="button" className="btn btn-primary" onClick={() => restartQuiz(quizSet)}>Try again</button>
+      <button type="button" className="btn btn-secondary" onClick={() => navigate('/play')}>Back to Study Space</button>
+    </section>
+  );
 
   // -------------------------------------------------------------
   // Result View (Mastery Gate >= 7 Pass vs < 7 Full Revision + Retest)
@@ -97,12 +114,12 @@ export default function QuizView() {
         <div
           className="glass-panel-elevated"
           style={{
-            padding: '40px',
+            padding: 'clamp(12px, 4vw, 40px)',
             textAlign: 'center',
             border: passed ? '2px solid #10b981' : '2px solid #f59e0b',
             background: passed
-              ? 'linear-gradient(135deg, rgba(16, 185, 129, 0.15) 0%, rgba(30, 41, 59, 0.9) 100%)'
-              : 'linear-gradient(135deg, rgba(245, 158, 11, 0.15) 0%, rgba(30, 41, 59, 0.9) 100%)'
+              ? 'linear-gradient(135deg, rgba(16, 185, 129, 0.15) 0%, #fff 100%)'
+              : 'linear-gradient(135deg, rgba(245, 158, 11, 0.15) 0%, #fff 100%)'
           }}
         >
           <div style={{ fontSize: '4rem', marginBottom: '16px' }}>
@@ -124,7 +141,7 @@ export default function QuizView() {
               marginBottom: '24px',
               fontSize: '1.4rem',
               fontWeight: 800,
-              color: passed ? '#34d399' : '#fbbf24'
+              color: passed ? '#176044' : '#905500'
             }}
           >
             Score: {quizResult.score_out_of_10} / 10
@@ -132,7 +149,7 @@ export default function QuizView() {
           </div>
 
           {passed && (
-            <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px', fontSize: '1.2rem', color: '#fbbf24', fontWeight: 700, marginBottom: '28px' }}>
+            <div style={{ display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px', fontSize: '1.2rem', color: '#905500', fontWeight: 700, marginBottom: '28px' }}>
               <span>⭐</span> +10 Mastery Bonus Stars Awarded! <span>⭐</span>
             </div>
           )}
@@ -145,12 +162,12 @@ export default function QuizView() {
               </h3>
               <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
                 {quizResult.corrections.map((item, idx) => (
-                  <div key={idx} style={{ background: 'rgba(15, 23, 42, 0.7)', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)', padding: '16px' }}>
-                    <div style={{ display: 'flex', justifyContent: 'space-between', marginBottom: '6px' }}>
+                  <div key={idx} style={{ background: '#f6f0ff', border: '1px solid var(--border-subtle)', borderRadius: 'var(--radius-sm)', padding: '16px' }}>
+                    <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', justifyContent: 'space-between', marginBottom: '6px' }}>
                       <strong style={{ fontSize: '0.95rem' }}>{item.question_text}</strong>
                       <span className="badge badge-primary">page {item.source_page}</span>
                     </div>
-                    <p style={{ fontSize: '0.85rem', color: '#6ee7b7', marginBottom: '4px' }}>
+                    <p style={{ fontSize: '0.85rem', color: '#176044', marginBottom: '4px' }}>
                       ✓ Correct Answer: <strong>{item.correct_answer}</strong>
                     </p>
                     <p style={{ fontSize: '0.85rem', color: 'var(--text-muted)' }}>
@@ -164,8 +181,8 @@ export default function QuizView() {
 
           {/* Retest Flow (< 7 on Set A): Full Revision Module + Set B launch */}
           {!passed && quizResult.launch_quiz_b && quizResult.full_revision_module && (
-            <div style={{ textAlign: 'left', marginTop: '24px', marginBottom: '36px', background: 'rgba(15, 23, 42, 0.8)', padding: '24px', borderRadius: 'var(--radius-md)', border: '1px solid rgba(245, 158, 11, 0.4)' }}>
-              <h2 style={{ fontSize: '1.3rem', color: '#fbbf24', marginBottom: '12px' }}>
+            <div style={{ textAlign: 'left', marginTop: '24px', marginBottom: '36px', background: '#f6f0ff', padding: '24px', borderRadius: 'var(--radius-md)', border: '1px solid rgba(245, 158, 11, 0.4)' }}>
+              <h2 style={{ fontSize: '1.3rem', color: '#905500', marginBottom: '12px' }}>
                 Full Revision Module
               </h2>
               <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)', marginBottom: '16px' }}>
@@ -174,7 +191,7 @@ export default function QuizView() {
               <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', marginBottom: '24px' }}>
                 {quizResult.full_revision_module.all_bullets.map((b, idx) => (
                   <div key={idx} style={{ display: 'flex', gap: '10px', alignItems: 'flex-start' }}>
-                    <span style={{ color: '#fbbf24', fontWeight: 800 }}>•</span>
+                    <span style={{ color: '#905500', fontWeight: 800 }}>•</span>
                     <span style={{ fontSize: '0.9rem' }}>{b.text}</span>
                   </div>
                 ))}
@@ -183,9 +200,7 @@ export default function QuizView() {
               <button
                 className="btn btn-primary btn-lg"
                 style={{ width: '100%', background: 'linear-gradient(135deg, #f59e0b, #d97706)' }}
-                onClick={() => {
-                  setQuizSet('quiz_b');
-                }}
+                onClick={() => restartQuiz('quiz_b')}
               >
                 🚀 Launch Retest Quiz Set B (10 New Questions) →
               </button>
@@ -195,7 +210,7 @@ export default function QuizView() {
           {/* Action Buttons */}
           <div style={{ display: 'flex', justifyContent: 'center', gap: '16px' }}>
             <button className="btn btn-secondary" onClick={() => navigate('/play')}>
-              🎮 Back to Student Dashboard
+              Back to Kids’ Study Space
             </button>
           </div>
         </div>
@@ -207,7 +222,7 @@ export default function QuizView() {
   // Live 10-Question Quiz View
   // -------------------------------------------------------------
   return (
-    <div style={{ maxWidth: '800px', margin: '24px auto', padding: '20px' }}>
+    <div style={{ maxWidth: '800px', margin: '24px auto', padding: 'clamp(12px, 4vw, 20px)' }}>
       {flow.remediationPopup}
       <StudentInactivity paused={flow.isRemediating || !!quizResult || submitting || loading}
         onPause={() => setIdlePaused(true)}
@@ -218,7 +233,7 @@ export default function QuizView() {
       {evaluationFeedback === 'correct' && <p role="status" style={{ fontSize: 24 }}>🎉 Nice work! You’ve got it!</p>}
       {evaluationFeedback === 'practice' && <p role="status">Let’s try the same question with our new steps.</p>}
       {/* Top Progress Bar */}
-      <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', justifyContent: 'space-between', alignItems: 'center', marginBottom: '24px' }}>
         <button className="btn btn-secondary" style={{ padding: '6px 14px' }} onClick={() => navigate('/play')}>
           ← Exit Quiz
         </button>
@@ -252,8 +267,8 @@ export default function QuizView() {
 
       {/* Question Card */}
       {currentQ && (
-        <div className="glass-panel-elevated" style={{ padding: '36px' }}>
-          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
+        <div className="glass-panel-elevated" style={{ padding: 'clamp(12px, 4vw, 36px)' }}>
+          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '8px', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px' }}>
             <span className="badge badge-science">Question {currentIdx + 1}</span>
             {buttonLocked && (
               <span className="badge badge-warning" style={{ background: '#f59e0b', color: '#111827' }}>
@@ -267,13 +282,13 @@ export default function QuizView() {
           </h2>
 
           {hintText && (
-            <div style={{ background: 'rgba(245, 158, 11, 0.15)', border: '1px solid #f59e0b', color: '#fde68a', padding: '14px', borderRadius: 'var(--radius-sm)', marginBottom: '20px', fontSize: '0.95rem' }}>
+            <div style={{ background: 'rgba(245, 158, 11, 0.15)', border: '1px solid #f59e0b', color: '#804500', padding: '14px', borderRadius: 'var(--radius-sm)', marginBottom: '20px', fontSize: '0.95rem' }}>
               💡 <strong>Hint:</strong> {hintText}
             </div>
           )}
 
           {explanationText && (
-            <div style={{ background: 'rgba(56, 189, 248, 0.15)', border: '1px solid #38bdf8', color: '#bae6fd', padding: '14px', borderRadius: 'var(--radius-sm)', marginBottom: '20px', fontSize: '0.95rem' }}>
+            <div style={{ background: 'rgba(56, 189, 248, 0.15)', border: '1px solid #38bdf8', color: '#15527b', padding: '14px', borderRadius: 'var(--radius-sm)', marginBottom: '20px', fontSize: '0.95rem' }}>
               📘 <strong>Explanation:</strong> {explanationText}
             </div>
           )}
@@ -294,7 +309,7 @@ export default function QuizView() {
                     ? evaluationFeedback === 'correct'
                       ? 'rgba(16, 185, 129, 0.3)'
                       : 'rgba(164, 183, 134, 0.2)'
-                    : 'rgba(15, 23, 42, 0.6)',
+                    : '#f6f0ff',
                   borderColor: selectedAnswer === opt
                     ? evaluationFeedback === 'correct' ? '#10b981' : '#a4b786'
                     : 'var(--border-subtle)'

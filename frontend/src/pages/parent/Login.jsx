@@ -135,6 +135,10 @@ export default function Login({ initialSignUp = false }) {
         api.setActiveChild(kid);
       } else {
         await api.login(email, password);
+        if (!cloudPreview && location.state?.from === '/play') {
+          navigate({ pathname: '/play', search: location.state.search }, { replace: true });
+          return;
+        }
         // Load children and set active child if needed
         try {
           const kids = await api.getChildren();
