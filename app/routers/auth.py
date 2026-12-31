@@ -1,3 +1,4 @@
+import asyncio
 import uuid
 from fastapi import APIRouter, HTTPException, status
 from app.db import get_db
@@ -25,7 +26,7 @@ async def signup(req: ParentSignupRequest):
             )
 
         user_id = str(uuid.uuid4())
-        pwd_hash = hash_password(req.password)
+        pwd_hash = await asyncio.to_thread(hash_password, req.password)
         await db.execute("""
             INSERT INTO profiles (id, name, email, password_hash, consent_given)
             VALUES (?, ?, ?, ?, 1)
@@ -68,7 +69,7 @@ async def login(req: ParentLoginRequest):
                 detail="Incorrect email or password."
             )
 
-        if not verify_password(req.password, user["password_hash"]):
+        if not await asyncio.to_thread(verify_password, req.password, user["password_hash"]):
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
                 detail="Incorrect email or password."

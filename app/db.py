@@ -5,6 +5,22 @@ from app.config import settings
 from app import postgres
 
 DB_FILE = os.path.join(settings.BASE_DIR, "dotlink.db")
+_pool = None
+
+
+async def open_pool():
+    global _pool
+    if using_postgres():
+        pool = postgres.DatabasePool(settings.DATABASE_URL)
+        await asyncio.to_thread(pool.pool.open)
+        _pool = pool
+
+
+async def close_pool():
+    global _pool
+    pool, _pool = _pool, None
+    if pool:
+        await asyncio.to_thread(pool.pool.close)
 
 def using_postgres():
     if settings.DATABASE_URL:
@@ -17,6 +33,8 @@ def using_postgres():
 
 async def get_db():
     if using_postgres():
+        if _pool:
+            return await _pool.acquire()
         connection = await asyncio.to_thread(postgres.connect, settings.DATABASE_URL)
         return postgres.PostgresDatabase(connection)
     db = await aiosqlite.connect(DB_FILE, timeout=30.0)

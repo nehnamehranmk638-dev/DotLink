@@ -264,6 +264,16 @@ async def delete_textbook(id: str, parent: dict = Depends(get_current_parent)):
 async def delete_chapter(id: str, chapter_number: int, current_topic_id: str,
                          parent: dict = Depends(get_current_parent)):
     """Delete all versions of the selected chapter, keeping the book and its other chapters."""
+    return await _delete_material(id, chapter_number, current_topic_id, parent, whole_chapter=True)
+
+
+@router.delete("/textbooks/{id}/chapters/{chapter_number}/topics/{topic_id}")
+async def delete_topic(id: str, chapter_number: int, topic_id: str, last_topic: bool = False,
+                       parent: dict = Depends(get_current_parent)):
+    return await _delete_material(id, chapter_number, topic_id, parent, last_topic=last_topic)
+
+
+async def _delete_material(id, chapter_number, current_topic_id, parent, *, whole_chapter=False, last_topic=False):
     db = await get_db()
     try:
         await lock_for_update(db, "SELECT id FROM textbooks WHERE id = ? AND parent_id = ?", (id, parent["id"]))
@@ -271,13 +281,31 @@ async def delete_chapter(id: str, chapter_number: int, current_topic_id: str,
         chapter = (id, chapter_number)
         await lock_for_update(db, "SELECT id FROM topics WHERE textbook_id = ? AND chapter_number = ? ORDER BY id",
                               chapter)
-        rows = await db.execute("SELECT id, status FROM topics WHERE textbook_id = ? AND chapter_number = ?", chapter)
+        rows = await db.execute("""SELECT id, status, topic_number, name FROM topics
+                                   WHERE textbook_id = ? AND chapter_number = ?""", chapter)
         topics = await rows.fetchall()
         if not topics:
             raise HTTPException(404, "Chapter not found. Reload this book.")
         # A parent may have replaced this chapter with another under the same number.
-        if not any(t["id"] == current_topic_id for t in topics):
+        selected = next((t for t in topics if t["id"] == current_topic_id), None)
+        if not selected:
             raise HTTPException(409, "This chapter has changed. Reload the book before deleting it.")
+        if not whole_chapter:
+            # Regeneration keeps the same numbered topics in successive versions.
+            # Never delete an unrelated replacement that reused a number.
+            matches = [t for t in topics if t["topic_number"] == selected["topic_number"]]
+            if any(t["name"] != selected["name"] for t in matches) or last_topic != (len(matches) == len(topics)):
+                raise HTTPException(409, "The topic list has changed. Reload this book before deleting.")
+            if any(t["status"] == "generating" for t in matches):
+                raise HTTPException(409, "This lesson is being prepared. Try again when it finishes.")
+            if not last_topic:
+                await db.execute("""DELETE FROM topics WHERE textbook_id = ? AND chapter_number = ?
+                                    AND topic_number = ?""", (*chapter, selected["topic_number"]))
+                # Rebuild only from the remaining topics' saved fragments.
+                # Keep original PDF pages intact, including shared pages.
+                await db.execute("UPDATE textbooks SET preserve_chapters = 1 WHERE id = ?", (id,))
+                await db.commit()
+                return {"deleted": current_topic_id, "chapter_deleted": False}
         if any(t["status"] == "generating" for t in topics):
             raise HTTPException(409, "A lesson is being prepared in this chapter. Try again when it finishes.")
 
@@ -303,6 +331,8 @@ async def delete_chapter(id: str, chapter_number: int, current_topic_id: str,
         await db.execute("""UPDATE textbooks SET page_count =
             (SELECT COUNT(*) FROM source_pages WHERE textbook_id = ?) WHERE id = ?""", (id, id))
         await db.commit()
+        if not whole_chapter:
+            return {"deleted": current_topic_id, "chapter_deleted": True}
         return {"deleted": chapter_number}
     finally:
         await db.close()

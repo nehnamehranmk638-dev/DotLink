@@ -321,6 +321,7 @@ async def run_lesson_and_revision_agent(
     batch_errors = validate_topic_questions(lesson_data.in_video_questions, word_count, pages_map, topic["start_page"], topic["end_page"])
     if generation_failure_reason:
         batch_errors.append(generation_failure_reason)
+    questions = []
     for q in lesson_data.in_video_questions:
         val_res = validate_question_with_retry_and_flag(q, pages_map, topic["start_page"], topic["end_page"], settings.QUESTION_RETRY_CAP)
         if batch_errors:
@@ -334,18 +335,19 @@ async def run_lesson_and_revision_agent(
             "difficulty": q.difficulty,
             "answer_index": q.options.index(q.correct_answer)
         }
-        await db.execute("""
-            INSERT INTO questions (
-                id, topic_id, question_type, question_data, correct_answer,
-                hint_text, explanation_text, source_page, status, flagged, flag_reason
-            )
-            VALUES (?, ?, 'in_video', ?, ?, ?, ?, ?, 'active', ?, ?)
-        """, (
+        questions.append((
             q_id, topic_id, json.dumps(q_data), q.correct_answer,
             q.hint_text, q.explanation_text, q.source_page,
             1 if val_res["flagged"] else 0, val_res["flag_reason"]
         ))
 
+    await db.executemany("""
+        INSERT INTO questions (
+            id, topic_id, question_type, question_data, correct_answer,
+            hint_text, explanation_text, source_page, status, flagged, flag_reason
+        )
+        VALUES (?, ?, 'in_video', ?, ?, ?, ?, ?, 'active', ?, ?)
+    """, questions)
     await db.commit()
     return lesson_data
 

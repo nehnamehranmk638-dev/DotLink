@@ -1,24 +1,36 @@
 import React, { useId, useRef, useState } from 'react';
 import { api, cloudPreview } from '../../api';
 
-export default function LibraryRow({ book, chapter, onOpen, onDeleted, disableDelete, children }) {
+export default function LibraryRow({ book, chapter, topic, expanded, onOpen, onDeleted, disableDelete, children }) {
   const id = useId();
   const dialog = useRef(null);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
-  const kind = chapter ? 'chapter' : 'textbook';
-  const label = chapter ? `Chapter ${chapter.number}: ${chapter.title || chapter.topics[0].name}` : book.title;
+  const kind = topic ? 'topic' : chapter ? 'chapter' : 'textbook';
+  const lastTopic = topic && chapter.topics.length === 1;
+  const label = topic ? topic.name : chapter ? `Chapter ${chapter.number}: ${chapter.title || chapter.topics[0].name}` : book.title;
+  let warning = 'This removes the book’s uploaded PDFs, chapters, lessons and quizzes. All learners on your account will lose their progress in this book.';
+  if (topic) {
+    warning = 'This removes this topic’s lesson, quiz and progress for all learners on your account. ';
+    warning += lastTopic
+      ? 'This is the last topic, so the chapter and its separate chapter PDF, if any, will also be removed. The textbook will stay.'
+      : 'The chapter and its other topics will stay.';
+  } else if (chapter) {
+    warning = 'This removes this chapter’s topics, lessons, quizzes and progress for all learners on your account. The textbook and its other chapters will stay.';
+  }
 
   async function confirmDelete() {
     if (deleting) return;
     setDeleting(true);
     setError('');
     try {
-      const result = chapter
+      const result = topic
+        ? await api.deleteTopic(book.id, chapter.number, topic.id, lastTopic)
+        : chapter
         ? await api.deleteChapter(book.id, chapter.number, chapter.topics[0].id)
         : await api.deleteTextbook(book.id);
       dialog.current?.close();
-      onDeleted(result?.warning || `Deleted “${label}”.`);
+      onDeleted(result?.warning || (lastTopic ? `Deleted “${label}” and its empty chapter.` : `Deleted “${label}”.`));
     } catch (err) {
       setError(err.message || `Could not delete the ${kind}. Please try again.`);
       setDeleting(false);
@@ -27,7 +39,9 @@ export default function LibraryRow({ book, chapter, onOpen, onDeleted, disableDe
 
   return (
     <div className="pick-library-row">
-      <button className="pick-row" type="button" onClick={onOpen} id={id}>{children}</button>
+      {onOpen
+        ? <button className="pick-row" type="button" onClick={onOpen} aria-expanded={expanded} id={id}>{children}</button>
+        : <h2 id={id}>{children}</h2>}
       {!cloudPreview && <>
         <button type="button" className="pick-trash" disabled={disableDelete} aria-label={`Delete ${kind}`}
           aria-describedby={id} title={`Delete ${label}`} aria-haspopup="dialog"
@@ -41,13 +55,10 @@ export default function LibraryRow({ book, chapter, onOpen, onDeleted, disableDe
           aria-describedby={`${id}-details ${id}-warning`} onCancel={event => { if (deleting) event.preventDefault(); }}>
           <h3 id={`${id}-title`}>Delete {kind}?</h3>
           <p id={`${id}-details`}>
-            {chapter && <><strong>{label}</strong><br /></>}
+            {chapter && <><strong>{topic && `Topic ${chapter.number}.${topic.topic_number} · `}{label}</strong><br /></>}
             {book.title} · {book.subject_tag} · Grade {book.grade}
           </p>
-          <p id={`${id}-warning`}>{chapter
-            ? 'This removes this chapter’s topics, lessons, quizzes and progress for all learners on your account. The textbook and its other chapters will stay.'
-            : 'This removes the book’s uploaded PDFs, chapters, lessons and quizzes. All learners on your account will lose their progress in this book.'
-          } This cannot be undone.</p>
+          <p id={`${id}-warning`}>{warning} This cannot be undone.</p>
           {error && <p role="alert">{error}</p>}
           <div className="pick-delete-actions">
             <button type="button" disabled={deleting} onClick={() => dialog.current.close()}>Cancel</button>

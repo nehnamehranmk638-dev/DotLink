@@ -194,6 +194,19 @@ function BookContents({ folder, book, child, path, select, notify }) {
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const chapter = chapters?.find(item => item.number === path.chapter);
+  const shortChapter = chapter?.topics.length === 1 && chapter.topics[0].name === chapter.title;
+  function removeTopic(topic, message) {
+    const last = chapter.topics.length === 1;
+    setChapters(current => current.flatMap(ch => {
+      if (ch.number !== chapter.number) return [ch];
+      return last ? [] : [{ ...ch, topics: ch.topics.filter(t => t.id !== topic.id) }];
+    }));
+    if (last) select({ subject: folder.key, book: book.id }, true);
+    else if (path.topic === topic.id) select({ ...path, topic: null }, true);
+    notify(message);
+    setChecking(true);
+    setAttempt(value => value + 1);
+  }
   function watchGeneration(id) {
     setChapters(current => current.map(ch => ({
       ...ch,
@@ -258,23 +271,23 @@ function BookContents({ folder, book, child, path, select, notify }) {
         </div>
       ) : (
         <div className="pick-list" role="group" aria-label="Topics">
-          {chapter.title && <h2>{chapter.title}</h2>}
+          {chapter.title && !shortChapter && <h2>{chapter.title}</h2>}
           {chapter.topics.map((topic, index) => {
-            if (chapter.topics.length === 1 && topic.name === chapter.title) {
-              return <TopicProgress key={topic.id} topic={topic} child={child} checking={checking} onQueued={watchGeneration} />;
-            }
-            const expanded = path.topic === topic.id;
+            const expanded = shortChapter || path.topic === topic.id;
             return (
               <div key={topic.id} className="pick-topic">
-                <button className="pick-row" type="button" aria-expanded={expanded}
-                  onClick={() => select({ ...path, topic: expanded ? null : topic.id }, true)}>
+                <LibraryRow book={book} chapter={chapter} topic={topic} expanded={expanded} disableDelete={checking}
+                  onDeleted={message => removeTopic(topic, message)}
+                  onOpen={shortChapter ? undefined : () => select({ ...path, topic: expanded ? null : topic.id }, true)}>
+                  {shortChapter ? chapter.title : <>
                   <span>
                     <small>Topic {chapter.number}.{topic.topic_number || index + 1} · {checking ? 'Updating…' : topicStatus(topic)}</small>
                     {topic.name.replace(/^Topic\s*\d+(?:\.\d+)?[:\s-]+/i, '')}
                   </span>
                   {!checking && !expanded && <strong>{progressOf(topic)}%</strong>}
                   <span aria-hidden="true">{expanded ? '−' : '+'}</span>
-                </button>
+                  </>}
+                </LibraryRow>
                 {expanded && <TopicProgress topic={topic} child={child} checking={checking} onQueued={watchGeneration} />}
               </div>
             );

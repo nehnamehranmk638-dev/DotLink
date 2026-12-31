@@ -269,6 +269,18 @@ export const api = {
     return res.json();
   },
 
+  async deleteTopic(bookId, chapterNumber, topicId, lastTopic) {
+    const path = `/textbooks/${encodeURIComponent(bookId)}/chapters/${chapterNumber}/topics/${encodeURIComponent(topicId)}`;
+    const res = await request(`${path}?last_topic=${Boolean(lastTopic)}`, { method: 'DELETE', headers: getAuthHeader() });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(formatErrorMessage(err, 'Could not delete the topic. Please try again.'));
+    }
+    invalidateOutline(bookId);
+    if (lastTopic) library.delete('/textbooks');
+    return res.json();
+  },
+
   getTopics(textbookId) {
     return readList(topicsPath(textbookId), 'Failed to fetch topics');
   },

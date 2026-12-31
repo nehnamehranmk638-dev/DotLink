@@ -19,74 +19,46 @@ async def calculate_parent_analytics(child_id: str, db) -> Dict[str, Any]:
     # Initialize daily series
     daily_silent_acc = []
     daily_final_acc = []
-    daily_quiz_a = []
-    daily_quiz_b = []
     daily_attention = []
     daily_time_focused_mins = []
     daily_speed_secs = []
 
-    for d_str in day_strs:
-        # Attempts for accuracy and speed
-        cursor = await db.execute("""
-            SELECT a.is_correct, a.time_taken, a.silent_accuracy, a.attempt_number
-            FROM attempts a
-            JOIN sessions s ON a.session_id = s.id
-            WHERE s.child_id = ? AND date(a.created_at) = ?
-        """, (child_id, d_str))
-        attempts = await cursor.fetchall()
+    # Aggregate each source once. Joining raw attempts and idle events would
+    # multiply the focus time for sessions with several answers or prompts.
+    cursor = await db.execute("""
+        WITH days(day) AS (VALUES (?), (?), (?), (?), (?), (?), (?)),
+        learner AS (SELECT id, started_at, active_focus_seconds FROM sessions WHERE child_id = ?),
+        answers AS (
+            SELECT substr(a.created_at, 1, 10) AS day, COUNT(*) AS total, SUM(a.is_correct) AS correct,
+                   SUM(CASE WHEN a.attempt_number = 1 THEN 1 ELSE 0 END) AS first_tries,
+                   SUM(CASE WHEN a.attempt_number = 1 THEN a.silent_accuracy ELSE 0 END) AS silent,
+                   AVG(a.time_taken) AS speed
+            FROM attempts a JOIN learner s ON s.id = a.session_id
+            WHERE a.created_at >= ? GROUP BY substr(a.created_at, 1, 10)
+        ), focus AS (
+            SELECT substr(started_at, 1, 10) AS day, SUM(active_focus_seconds) AS seconds
+            FROM learner WHERE started_at >= ? GROUP BY substr(started_at, 1, 10)
+        ), idle AS (
+            SELECT substr(i.prompted_at, 1, 10) AS day, COUNT(*) AS prompts
+            FROM idle_events i JOIN learner s ON s.id = i.session_id
+            WHERE i.prompted_at >= ? GROUP BY substr(i.prompted_at, 1, 10)
+        )
+        SELECT d.day, a.total, a.correct, a.first_tries, a.silent, a.speed, f.seconds, i.prompts
+        FROM days d LEFT JOIN answers a ON a.day = d.day
+        LEFT JOIN focus f ON f.day = d.day LEFT JOIN idle i ON i.day = d.day
+        ORDER BY d.day
+    """, (*day_strs, child_id, day_strs[0], day_strs[0], day_strs[0]))
+    week = await cursor.fetchall()
+    for day in week:
+        total = day["total"] or 0
+        first = day["first_tries"] or 0
+        daily_silent_acc.append(round(day["silent"] / first * 100, 1) if first else (80.0 if total else 0.0))
+        daily_final_acc.append(round(day["correct"] / total * 100, 1) if total else 0.0)
+        daily_speed_secs.append(round(float(day["speed"] or 0), 1))
+        minutes = (day["seconds"] or 0) / 60
+        daily_time_focused_mins.append(round(minutes, 1))
+        daily_attention.append(round(minutes / (1 + (day["prompts"] or 0)), 1))
 
-        if attempts:
-            first_tries = [a for a in attempts if a["attempt_number"] == 1]
-            silent_correct = sum(1 for a in first_tries if a["silent_accuracy"])
-            s_acc = round((silent_correct / len(first_tries)) * 100, 1) if first_tries else 80.0
-
-            final_correct = sum(1 for a in attempts if a["is_correct"])
-            f_acc = round((final_correct / len(attempts)) * 100, 1) if attempts else 85.0
-
-            avg_speed = round(sum(a["time_taken"] for a in attempts) / len(attempts), 1)
-        else:
-            s_acc = 0.0
-            f_acc = 0.0
-            avg_speed = 0.0
-
-        daily_silent_acc.append(s_acc)
-        daily_final_acc.append(f_acc)
-        daily_speed_secs.append(avg_speed)
-
-        # Quizzes
-        q_cursor = await db.execute("""
-            SELECT quiz_set, score_out_of_10
-            FROM quiz_submissions qs
-            JOIN sessions s ON qs.session_id = s.id
-            WHERE s.child_id = ? AND date(qs.created_at) = ?
-        """, (child_id, d_str))
-        quizzes = await q_cursor.fetchall()
-        set_a_scores = [q["score_out_of_10"] for q in quizzes if q["quiz_set"] == "quiz_a"]
-        set_b_scores = [q["score_out_of_10"] for q in quizzes if q["quiz_set"] == "quiz_b"]
-
-        daily_quiz_a.append(round(sum(set_a_scores) / len(set_a_scores), 1) if set_a_scores else 0.0)
-        daily_quiz_b.append(round(sum(set_b_scores) / len(set_b_scores), 1) if set_b_scores else 0.0)
-
-        # Sessions for Time Focused & Attention Span
-        s_cursor = await db.execute("""
-            SELECT active_focus_seconds FROM sessions
-            WHERE child_id = ? AND date(started_at) = ?
-        """, (child_id, d_str))
-        sessions_day = await s_cursor.fetchall()
-        tot_secs = sum(s["active_focus_seconds"] for s in sessions_day)
-        daily_time_focused_mins.append(round(tot_secs / 60, 1))
-
-        # Attention span: average continuous minutes before idle or mini game
-        i_cursor = await db.execute("""
-            SELECT count(*) as idle_count FROM idle_events ie
-            JOIN sessions s ON ie.session_id = s.id
-            WHERE s.child_id = ? AND date(ie.prompted_at) = ?
-        """, (child_id, d_str))
-        idle_cnt = (await i_cursor.fetchone())["idle_count"]
-
-        # If 0 idle prompts, attention span equals total active minutes (or cap at session length)
-        att_span = round((tot_secs / 60) / max(1, idle_cnt + 1), 1) if tot_secs > 0 else 0.0
-        daily_attention.append(att_span)
 
     # Weekly aggregates
     non_zero_s_acc = [x for x in daily_silent_acc if x > 0]
@@ -220,20 +192,9 @@ async def calculate_parent_analytics(child_id: str, db) -> Dict[str, Any]:
         final_correct_cnt = 0
         final_wrong_cnt = 0
 
-    # Also compute today's specific question counts
-    today_str = datetime.date.today().strftime("%Y-%m-%d")
-    today_cur = await db.execute("""
-        SELECT 
-            SUM(CASE WHEN is_correct = 1 THEN 1 ELSE 0 END) as correct_cnt,
-            SUM(CASE WHEN is_correct = 0 THEN 1 ELSE 0 END) as wrong_cnt
-        FROM attempts a
-        JOIN sessions s ON a.session_id = s.id
-        WHERE s.child_id = ? AND date(a.created_at) = ?
-    """, (child_id, today_str))
-    today_row = await today_cur.fetchone()
-    today_correct = today_row["correct_cnt"] if today_row and today_row["correct_cnt"] else 0
-    today_wrong = today_row["wrong_cnt"] if today_row and today_row["wrong_cnt"] else 0
-    today_total = today_correct + today_wrong
+    today_total = week[-1]["total"] or 0
+    today_correct = week[-1]["correct"] or 0
+    today_wrong = today_total - today_correct
     today_acc_pct = round((today_correct / today_total) * 100) if today_total > 0 else 0
 
     # Generate truthful analysis text for daily and weekly
@@ -274,13 +235,7 @@ async def calculate_parent_analytics(child_id: str, db) -> Dict[str, Any]:
     for s in default_subs:
         s["percent"] = int(min(100, (s["days"] / s["max"]) * 100))
 
-    # Compute today's active time
-    today_s_cur = await db.execute("""
-        SELECT active_focus_seconds FROM sessions
-        WHERE child_id = ? AND date(started_at) = ?
-    """, (child_id, today_str))
-    today_sessions = await today_s_cur.fetchall()
-    today_tot_secs = sum(s["active_focus_seconds"] for s in today_sessions)
+    today_tot_secs = week[-1]["seconds"] or 0
     today_has_activity = today_tot_secs > 0
 
     daily_learner_snapshot = {

@@ -227,23 +227,19 @@ async def run_quiz_agent(
     # Save to database
     await db.execute("DELETE FROM questions WHERE topic_id = ? AND question_type IN ('quiz_a', 'quiz_b')", (topic_id,))
 
-    for item in processed_a:
-        q = item["question"]
-        q_id = str(uuid.uuid4())
-        q_data = {"question_text": q.question_text, "options": q.options, "evidence_quote": q.evidence_quote, "difficulty": q.difficulty, "answer_index": q.options.index(q.correct_answer)}
-        await db.execute("""
-            INSERT INTO questions (id, topic_id, question_type, question_data, correct_answer, hint_text, explanation_text, source_page, status, flagged, flag_reason)
-            VALUES (?, ?, 'quiz_a', ?, ?, ?, ?, ?, 'active', ?, ?)
-        """, (q_id, topic_id, json.dumps(q_data), q.correct_answer, q.hint_text, q.explanation_text, q.source_page, 1 if item["flagged"] else 0, item["flag_reason"]))
-
-    for item in processed_b:
-        q = item["question"]
-        q_id = str(uuid.uuid4())
-        q_data = {"question_text": q.question_text, "options": q.options, "evidence_quote": q.evidence_quote, "difficulty": q.difficulty, "answer_index": q.options.index(q.correct_answer)}
-        await db.execute("""
-            INSERT INTO questions (id, topic_id, question_type, question_data, correct_answer, hint_text, explanation_text, source_page, status, flagged, flag_reason)
-            VALUES (?, ?, 'quiz_b', ?, ?, ?, ?, ?, 'active', ?, ?)
-        """, (q_id, topic_id, json.dumps(q_data), q.correct_answer, q.hint_text, q.explanation_text, q.source_page, 1 if item["flagged"] else 0, item["flag_reason"]))
+    rows = []
+    for kind, batch in (("quiz_a", processed_a), ("quiz_b", processed_b)):
+        for item in batch:
+            q = item["question"]
+            q_data = {"question_text": q.question_text, "options": q.options, "evidence_quote": q.evidence_quote,
+                      "difficulty": q.difficulty, "answer_index": q.options.index(q.correct_answer)}
+            rows.append((str(uuid.uuid4()), topic_id, kind, json.dumps(q_data), q.correct_answer, q.hint_text,
+                         q.explanation_text, q.source_page, int(item["flagged"]), item["flag_reason"]))
+    await db.executemany("""
+        INSERT INTO questions (id, topic_id, question_type, question_data, correct_answer, hint_text,
+                               explanation_text, source_page, status, flagged, flag_reason)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+    """, rows)
 
     await db.commit()
     return quiz_data

@@ -274,13 +274,11 @@ async def _saved_chapter(db, textbook_id, chapter_number, subject):
 
 
 async def _remaining_chapter_plans(db, textbook_id, pages, subject, grade):
-    """Rebuild edited full books from surviving topic fragments, even on shared pages."""
+    """Rebuild edited books from surviving topic fragments, even on shared pages."""
     cursor = await db.execute("""
         SELECT t.chapter_number, t.chapter_title, t.chapter_name, t.start_page, t.end_page, s.args_json
         FROM topics t LEFT JOIN agent_steps s ON s.topic_id = t.id AND s.tool_name = 'topic_source'
-        WHERE t.textbook_id = ? AND NOT EXISTS (
-            SELECT 1 FROM chapter_files f WHERE f.textbook_id = t.textbook_id AND f.chapter_number = t.chapter_number
-        ) ORDER BY t.chapter_number, t.topic_number
+        WHERE t.textbook_id = ? ORDER BY t.chapter_number, t.topic_number
     """, (textbook_id,))
     chapters = {}
     for row in await cursor.fetchall():
@@ -306,15 +304,16 @@ async def plan_saved_textbook(db, textbook_id, title, subject, grade):
         SELECT page_number, text FROM source_pages WHERE textbook_id = ? ORDER BY page_number
     """, (textbook_id,))
     pages = await cursor.fetchall()
-    files = await db.execute("""SELECT chapter_number, chapter_title, start_page, end_page
-        FROM chapter_files WHERE textbook_id = ? ORDER BY start_page""", (textbook_id,))
-    segments = await files.fetchall()
     book = await db.execute("SELECT preserve_chapters FROM textbooks WHERE id = ?", (textbook_id,))
     # A rebuild must respect the parent's chapter boundaries, even if PDFs
     # were added out of order or after a complete textbook.
     if (await book.fetchone())["preserve_chapters"]:
         plans = await _remaining_chapter_plans(db, textbook_id, pages, subject, grade)
+        segments = []
     else:
+        files = await db.execute("""SELECT chapter_number, chapter_title, start_page, end_page
+            FROM chapter_files WHERE textbook_id = ? ORDER BY start_page""", (textbook_id,))
+        segments = await files.fetchall()
         plans = []
         original = [p for p in pages if not segments or p["page_number"] < segments[0]["start_page"]]
         if original:
@@ -416,25 +415,20 @@ async def run_textbook_chunking_agent(
 
     # Persist topics hierarchically to topics table
     created_topics = []
+    topic_rows, snapshots = [], []
     for chapter in hierarchy_result.chapters:
         for topic_item in chapter.topics:
             top_id = str(uuid.uuid4())
-            await db.execute("""
-                INSERT INTO topics (
-                    id, textbook_id, chapter_number, chapter_title, chapter_name,
-                    topic_number, name, description, subject_tag, start_page, end_page, status, version, flagged, flag_reason
-                )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """, (
+            topic_rows.append((
                 top_id, textbook_id, chapter.chapter_number, chapter.chapter_title, chapter.chapter_title,
                 topic_item.topic_number, topic_item.name, topic_item.summary, hierarchy_result.subject_tag,
                 topic_item.start_page, topic_item.end_page, initial_status, topic_version, flag_val, flag_reason_val
             ))
 
             # Snapshot exact topic fragments in existing JSON; approved source links stay untouched.
-            await log_agent_step(db, run_id, top_id, "chunking_agent", step_ctr, "topic_source",
-                                 {"pages": topic_item.source_pages, "text": topic_item.text,
-                                  "word_count": topic_item.word_count}, topic_item.decision_trace, commit=False)
+            snapshot = {"pages": topic_item.source_pages, "text": topic_item.text, "word_count": topic_item.word_count}
+            snapshots.append((str(uuid.uuid4()), run_id, top_id, step_ctr, json.dumps(snapshot),
+                              topic_item.decision_trace[:500]))
 
             created_topics.append({
                 "id": top_id,
@@ -456,6 +450,15 @@ async def run_textbook_chunking_agent(
 
     # Link Agent 1 step logs to the first created topic
     if created_topics:
+        await db.executemany("""
+            INSERT INTO topics (id, textbook_id, chapter_number, chapter_title, chapter_name,
+                topic_number, name, description, subject_tag, start_page, end_page, status, version, flagged, flag_reason)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        """, topic_rows)
+        await db.executemany("""
+            INSERT INTO agent_steps (id, run_id, topic_id, agent_name, step_num, tool_name, args_json, result_summary)
+            VALUES (?, ?, ?, 'chunking_agent', ?, 'topic_source', ?, ?)
+        """, snapshots)
         first_topic_id = created_topics[0]["id"]
         await db.execute("""
             UPDATE agent_steps SET topic_id = ?

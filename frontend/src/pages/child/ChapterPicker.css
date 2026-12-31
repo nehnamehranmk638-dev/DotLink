@@ -193,6 +193,7 @@
   column-gap: clamp(8px, 2vw, 14px);
 }
 .pick-library-row .pick-row { min-width: 0; flex: 1; }
+.pick-library-row h2 { flex: 1; min-width: 0; margin-left: 44px; }
 .pick-library-row .pick-trash {
   flex: none;
   display: grid;
