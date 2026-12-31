@@ -36,6 +36,8 @@ CREATE TABLE IF NOT EXISTS textbooks (
     created_at TEXT NOT NULL DEFAULT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD HH24:MI:SS.US')
 );
 
+ALTER TABLE textbooks ADD COLUMN IF NOT EXISTS preserve_chapters INTEGER NOT NULL DEFAULT 0;
+
 CREATE TABLE IF NOT EXISTS topics (
     id TEXT PRIMARY KEY,
     textbook_id TEXT NOT NULL REFERENCES textbooks(id) ON DELETE CASCADE,

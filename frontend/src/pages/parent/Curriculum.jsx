@@ -1,4 +1,4 @@
-import React, { useCallback, useState, useEffect, useRef } from 'react';
+import React, { useCallback, useId, useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { animate, createTimeline } from 'animejs';
 import { api, cloudPreview } from '../../api';
@@ -20,7 +20,14 @@ function outlineMessage(result) {
   return `Found ${counts} using ${method}.`;
 }
 
-function DeleteTextbook({ book, disabled, onDeleted }) {
+function chapterLabel(chapter) {
+  const title = chapter.chapter_title.replace(/^Chapter\s*\d+[:\s-]*/i, '');
+  return `Chapter ${chapter.chapter_number}${title ? ': ' + title : ''}`;
+}
+
+function DeleteButton({ book, chapter, disabled, onDeleted }) {
+  const id = useId();
+  const kind = chapter ? 'chapter' : 'textbook';
   const dialog = useRef(null);
   const [deleting, setDeleting] = useState(false);
   const [error, setError] = useState('');
@@ -30,11 +37,13 @@ function DeleteTextbook({ book, disabled, onDeleted }) {
     setDeleting(true);
     setError('');
     try {
-      const result = await api.deleteTextbook(book.id);
+      const result = chapter
+        ? await api.deleteChapter(book.id, chapter.chapter_number, chapter.topics[0].id)
+        : await api.deleteTextbook(book.id);
       dialog.current?.close();
-      onDeleted(book, result.warning);
+      onDeleted(chapter || book, result?.warning);
     } catch (err) {
-      setError(err.message || 'Could not delete the textbook. Please try again.');
+      setError(err.message || `Could not delete the ${kind}. Please try again.`);
       setDeleting(false);
     }
   }
@@ -42,15 +51,21 @@ function DeleteTextbook({ book, disabled, onDeleted }) {
   return (
     <>
       <button type="button" className="book-delete" disabled={disabled}
+        aria-describedby={chapter ? `chapter-${chapter.chapter_number}` : undefined}
         onClick={() => { setError(''); dialog.current.showModal(); }}>
-        Delete textbook
+        Delete {kind}
       </button>
-      <dialog className="book-delete-dialog" ref={dialog} aria-labelledby="delete-book-title"
-        aria-describedby="delete-book-details delete-book-warning" onCancel={event => { if (deleting) event.preventDefault(); }}>
-        <h3 id="delete-book-title">Delete textbook?</h3>
-        <p id="delete-book-details"><strong>{book.title}</strong> · {book.subject_tag} · Grade {book.grade}</p>
-        <p id="delete-book-warning">This removes the book’s uploaded PDFs, chapters, lessons and quizzes.
-          All learners on your account will lose their progress in this book. This cannot be undone.</p>
+      <dialog className="book-delete-dialog" ref={dialog} aria-labelledby={id}
+        aria-describedby={`${id}-details ${id}-warning`} onCancel={event => { if (deleting) event.preventDefault(); }}>
+        <h3 id={id}>Delete {kind}?</h3>
+        <p id={`${id}-details`}>
+          {chapter && <><strong>{chapterLabel(chapter)}</strong><br /></>}
+          {book.title} · {book.subject_tag} · Grade {book.grade}
+        </p>
+        <p id={`${id}-warning`}>{chapter
+          ? 'This removes this chapter’s topics, lessons, quizzes and progress for all learners on your account. The textbook and its other chapters will stay.'
+          : 'This removes the book’s uploaded PDFs, chapters, lessons and quizzes. All learners on your account will lose their progress in this book.'
+        } This cannot be undone.</p>
         {error && <p role="alert">{error}</p>}
         <div className="book-delete-actions">
           <button type="button" disabled={deleting} onClick={() => dialog.current.close()}>Cancel</button>
@@ -302,6 +317,15 @@ export default function Curriculum() {
     setLoadingTopics(false);
     setStatusMessage(warning ? '' : `Deleted “${book.title}”.`);
     setErrorMessage(warning || '');
+  };
+
+  const handleChapterDeleted = (chapter) => {
+    selection.current++;
+    if (lastUpload.current?.id === bookId) lastUpload.current = null;
+    setTopics(previous => previous.filter(t => t.chapter_number !== chapter.chapter_number));
+    setTopicError('');
+    setErrorMessage('');
+    setStatusMessage(`Deleted Chapter ${chapter.chapter_number} from “${selectedTextbook.title}”.`);
   };
 
   const handleRebuildTopics = async () => {
@@ -757,7 +781,7 @@ export default function Curriculum() {
                 <div style={{ borderTop: '2px dashed #cca9ef', paddingTop: '20px', marginBottom: '20px' }}>
                   <div className="book-heading">
                     <h3>{selectedTextbook.title}</h3>
-                    {!cloudPreview && <DeleteTextbook key={selectedTextbook.id} book={selectedTextbook}
+                    {!cloudPreview && <DeleteButton key={selectedTextbook.id} book={selectedTextbook}
                       disabled={loadingAction || rebuilding} onDeleted={handleDeleted} />}
                   </div>
                   {(!topicError || topics.length > 0) && <p style={{ color: '#6b7280', fontSize: '14px', fontWeight: 600, margin: 0 }}>
@@ -778,7 +802,7 @@ export default function Curriculum() {
 
                 {topicError && !chaptersList.length ? null : chaptersList.length === 0 ? (
                   <div style={{ textAlign: 'center', padding: '36px', color: '#6b7280', fontWeight: 600 }}>
-                    No topics found for this textbook.
+                    No chapters yet. Add a chapter PDF to this textbook to get started.
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
@@ -795,33 +819,41 @@ export default function Curriculum() {
                           }}
                         >
                           {/* Chapter Header */}
-                          <button
-                            type="button"
-                            onClick={() => toggleChapter(ch.chapter_number)}
-                            style={{
-                              width: '100%',
-                              padding: '16px 20px',
-                              backgroundColor: '#f3e8ff',
-                              border: 'none',
-                              display: 'flex',
-                              justifyContent: 'space-between',
-                              alignItems: 'center',
-                              cursor: 'pointer',
-                              textAlign: 'left'
-                            }}
-                          >
-                            <div>
-                              <span style={{ fontWeight: 800, fontSize: '18px', color: '#4a315d' }}>
-                                Chapter {ch.chapter_number}: {(ch.chapter_title || '').replace(/^Chapter\s*\d+[:\s-]*/i, '')}
+                          <div className="chapter-heading">
+                            <button
+                              type="button"
+                              aria-expanded={isExpanded || false}
+                              onClick={() => toggleChapter(ch.chapter_number)}
+                              style={{
+                                flex: '1 1 250px',
+                                minWidth: 0,
+                                overflowWrap: 'anywhere',
+                                padding: '16px 20px',
+                                backgroundColor: '#f3e8ff',
+                                border: 'none',
+                                display: 'flex',
+                                justifyContent: 'space-between',
+                                alignItems: 'center',
+                                cursor: 'pointer',
+                                textAlign: 'left'
+                              }}
+                            >
+                              <div>
+                                <span id={`chapter-${ch.chapter_number}`} style={{ fontWeight: 800, fontSize: '18px', color: '#4a315d' }}>
+                                  {chapterLabel(ch)}
+                                </span>
+                                <span style={{ marginLeft: '12px', fontSize: '13px', fontWeight: 700, color: '#7c3aed' }}>
+                                  {pageRange(ch.min_page, ch.max_page)} · {ch.topics.length === 1 ? '1 topic' : `${ch.topics.length} topics`}
+                                </span>
+                              </div>
+                              <span style={{ fontSize: '18px', fontWeight: 800, color: '#6d28d9' }}>
+                                {isExpanded ? '▲' : '▼'}
                               </span>
-                              <span style={{ marginLeft: '12px', fontSize: '13px', fontWeight: 700, color: '#7c3aed' }}>
-                                {pageRange(ch.min_page, ch.max_page)} · {ch.topics.length === 1 ? '1 topic' : `${ch.topics.length} topics`}
-                              </span>
-                            </div>
-                            <span style={{ fontSize: '18px', fontWeight: 800, color: '#6d28d9' }}>
-                              {isExpanded ? '▲' : '▼'}
-                            </span>
-                          </button>
+                            </button>
+                            {!cloudPreview && <DeleteButton book={selectedTextbook} chapter={ch}
+                              key={ch.topics[0].id} disabled={loadingAction || rebuilding}
+                              onDeleted={handleChapterDeleted} />}
+                          </div>
 
                           {/* Topics List in Chapter */}
                           {isExpanded && (

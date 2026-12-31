@@ -29,6 +29,17 @@
   cursor: pointer;
 }
 .book-delete:hover { background: #ffe4e6; }
+.chapter-heading {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  background: #f3e8ff;
+}
+.chapter-heading .book-delete {
+  margin: 8px 16px 8px auto;
+  font-size: 13px;
+  padding: 6px 12px;
+}
 .book-delete-dialog {
   margin: auto;
   width: min(440px, calc(100% - 32px));

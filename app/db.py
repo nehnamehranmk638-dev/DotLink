@@ -76,6 +76,7 @@ async def init_db():
             ncert_code TEXT NOT NULL,
             storage_path TEXT,
             page_count INTEGER NOT NULL DEFAULT 0,
+            preserve_chapters INTEGER NOT NULL DEFAULT 0,
             created_at TEXT NOT NULL DEFAULT (datetime('now'))
         );
         """)
@@ -221,6 +222,10 @@ async def init_db():
             auto_paused_at TEXT
         );
         """)
+
+        cursor = await db.execute("PRAGMA table_info(textbooks)")
+        if "preserve_chapters" not in {r["name"] for r in await cursor.fetchall()}:
+            await db.execute("ALTER TABLE textbooks ADD COLUMN preserve_chapters INTEGER NOT NULL DEFAULT 0")
 
         # Ensure hierarchical columns exist on topics table for existing databases
         cursor = await db.execute("PRAGMA table_info(topics);")

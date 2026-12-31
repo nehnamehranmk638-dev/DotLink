@@ -56,6 +56,115 @@ async def send(client, docs, book=None, subject="English"):
 
 
 @pytest.mark.asyncio
+async def test_delete_one_chapter_preserves_other_progress_and_allows_replacement(family):
+    client, learner, db = family
+    rain = (1, "Rain", pdf("Chapter 1: Rain"))
+    data = (await send(client, [rain, (4, "Snow", pdf("Chapter 4: Snow"))])).json()
+    book = data["textbook_id"]
+    first, fourth = [t["id"] for t in data["topics"]]
+    sessions = []
+    for topic in (first, fourth):
+        assert (await client.post(f"/topics/{topic}/generate?only_if_missing=true")).status_code == 200
+        session = await client.post("/sessions/start-or-resume", json={"child_id": learner, "topic_id": topic})
+        assert session.status_code == 200, session.text
+        sessions.append(session.json()["session_id"])
+
+    url = f"/textbooks/{book}/chapters/1?current_topic_id={first}"
+    stranger = str(uuid.uuid4())
+    await db.execute("INSERT INTO profiles (id,name,email,consent_given) VALUES (?, 'Other', ?, 1)",
+                     (stranger, stranger + '@test.example'))
+    await db.commit()
+    denied = await client.delete(url, headers={"Authorization": "Bearer " + create_access_token({"sub": stranger})})
+    assert denied.status_code == 404
+    assert (await client.delete(url)).json() == {"deleted": 1}
+    assert (await client.delete(url)).status_code == 404
+    saved = (await client.get(f"/textbooks/{book}/topics")).json()
+    assert [(t["id"], t["chapter_number"], t["start_page"]) for t in saved] == [(fourth, 4, 2)]
+    assert (await client.get("/textbooks")).json()[0]["page_count"] == 1
+    for table in ("sessions", "questions", "lesson_bundles", "agent_steps"):
+        rows = await db.execute(f"SELECT DISTINCT topic_id FROM {table} WHERE topic_id IN (?, ?)", (first, fourth))
+        assert [r["topic_id"] for r in await rows.fetchall()] == [fourth]
+    resumed = await client.post("/sessions/start-or-resume", json={"child_id": learner, "topic_id": fourth})
+    assert resumed.json()["session_id"] == sessions[1]
+    replacement = await send(client, [rain], book)
+    assert replacement.status_code == 200, replacement.text
+    assert replacement.json()["topics"][0]["start_page"] == 3
+    assert (await client.delete(url)).status_code == 409  # stale confirmation
+    assert len((await client.get(f"/textbooks/{book}/topics")).json()) == 2
+
+
+@pytest.mark.asyncio
+async def test_delete_last_chapter_waits_for_generation_and_keeps_empty_book(family):
+    client, _, db = family
+    data = (await send(client, [(3, "Sky", pdf("Sky"))])).json()
+    book, topic = data["textbook_id"], data["topics"][0]["id"]
+    url = f"/textbooks/{book}/chapters/3?current_topic_id={topic}"
+    await db.execute("UPDATE topics SET status='generating' WHERE id=?", (topic,))
+    await db.commit()
+    assert (await client.delete(url)).status_code == 409
+    await db.execute("UPDATE topics SET status='chunked' WHERE id=?", (topic,))
+    await db.commit()
+    assert (await client.delete(url)).status_code == 200
+    assert (await client.get(f"/textbooks/{book}/topics")).json() == []
+    assert (await client.get("/textbooks")).json()[0]["id"] == book
+    for table in ("chapter_files", "source_pages"):
+        assert not await (await db.execute(f"SELECT 1 FROM {table} WHERE textbook_id=?", (book,))).fetchone()
+    added = await send(client, [(3, "Sky", pdf("Sky"))], book)
+    assert added.json()["topics"][0]["start_page"] == 1
+
+
+@pytest.mark.asyncio
+async def test_delete_from_full_pdf_keeps_chapter_numbers_after_rebuild(family):
+    client, _, db = family
+    writer = PdfWriter()
+    for heading in ("Chapter 1: Rain", "Chapter 2: Snow", "Chapter 3: Sun"):
+        writer.append(io.BytesIO(pdf(heading)))
+    raw = io.BytesIO()
+    writer.write(raw)
+    upload = await client.post("/curriculum/upload-textbook", files={"file": ("book.pdf", raw.getvalue())},
+                               data={"title": "Weather", "subject_tag": "English", "grade": 4})
+    book = upload.json()["textbook_id"]
+    first, second, third = [t["id"] for t in upload.json()["topics"]]
+    assert (await client.delete(f"/textbooks/{book}/chapters/2?current_topic_id={second}")).status_code == 200
+    assert (await client.get(f"/topics/{third}/source-pages")).json()[0]["page_number"] == 3
+    assert (await send(client, [(8, "Wind", pdf("Wind"))], book)).status_code == 200
+    rebuilt = await client.post(f"/textbooks/{book}/rebuild-topics?current_topic_id={first}")
+    assert rebuilt.status_code == 200, rebuilt.text
+    assert [ch["chapter_number"] for ch in rebuilt.json()["chapters"]] == [1, 3, 8]
+    row = await (await db.execute("SELECT storage_path FROM textbooks WHERE id=?", (book,))).fetchone()
+    assert (Path(settings.STORAGE_LOCAL_DIR) / row["storage_path"]).read_bytes() == raw.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_delete_shared_page_chapter_excludes_its_text_on_rebuild(family, monkeypatch):
+    from app.services.llm import llm_service
+
+    client, _, _ = family
+    plants = "Seeds need moisture to sprout."
+    magnets = "Iron is attracted to magnets."
+
+    async def outline(*args, **kwargs):
+        return {"starts": [
+            dict(block=1, chapter="Plant life", topic="Germination", summary=plants, evidence=plants),
+            dict(block=2, chapter="Magnetism", topic="Magnetic materials", summary=magnets, evidence=magnets)
+        ]}
+
+    monkeypatch.setattr(settings, "GROQ_API_KEY", "offline-test")
+    monkeypatch.setattr(llm_service, "structured_response", outline)
+    result = await client.post("/curriculum/upload-textbook", files={"file": ("book.pdf", pdf(f"{plants} {magnets}"))},
+                               data={"title": "Science", "subject_tag": "Science", "grade": 4})
+    book = result.json()["textbook_id"]
+    first, second = [t["id"] for t in result.json()["topics"]]
+    assert (await client.delete(f"/textbooks/{book}/chapters/1?current_topic_id={first}")).status_code == 200
+    rebuilt = await client.post(f"/textbooks/{book}/rebuild-topics?current_topic_id={second}")
+    assert rebuilt.status_code == 200, rebuilt.text
+    only, = rebuilt.json()["topics"]
+    assert only["chapter_number"] == 2
+    source = (await client.get(f"/topics/{only['id']}/source-pages")).json()
+    assert magnets in source[0]["text"] and plants not in source[0]["text"]
+
+
+@pytest.mark.asyncio
 async def test_delete_textbook_is_owner_scoped_and_removes_only_its_material(family):
     client, learner, db = family
     upload = await client.post("/curriculum/upload-textbook", files={"file": ("book.pdf", pdf("Chapter 1: Rain"))},

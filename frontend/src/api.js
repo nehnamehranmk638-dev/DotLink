@@ -187,6 +187,18 @@ export const api = {
     return res.json();
   },
 
+  async deleteChapter(textbookId, chapterNumber, currentTopicId) {
+    const query = new URLSearchParams({ current_topic_id: currentTopicId });
+    const res = await request(`/textbooks/${encodeURIComponent(textbookId)}/chapters/${chapterNumber}?${query}`, {
+      method: 'DELETE', headers: getAuthHeader()
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(formatErrorMessage(err, 'Could not delete the chapter. Please try again.'));
+    }
+    return res.json();
+  },
+
   async getTopics(textbookId) {
     const res = await request(`/textbooks/${textbookId}/topics`, {
       headers: { ...getAuthHeader() }

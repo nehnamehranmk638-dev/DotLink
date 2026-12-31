@@ -254,6 +254,54 @@ async def delete_textbook(id: str, parent: dict = Depends(get_current_parent)):
     return {"deleted": id}
 
 
+@router.delete("/textbooks/{id}/chapters/{chapter_number}")
+async def delete_chapter(id: str, chapter_number: int, current_topic_id: str,
+                         parent: dict = Depends(get_current_parent)):
+    """Delete all versions of the selected chapter, keeping the book and its other chapters."""
+    db = await get_db()
+    try:
+        await lock_for_update(db, "SELECT id FROM textbooks WHERE id = ? AND parent_id = ?", (id, parent["id"]))
+        await verify_textbook_ownership(id, parent["id"], db)
+        chapter = (id, chapter_number)
+        await lock_for_update(db, "SELECT id FROM topics WHERE textbook_id = ? AND chapter_number = ? ORDER BY id",
+                              chapter)
+        rows = await db.execute("SELECT id, status FROM topics WHERE textbook_id = ? AND chapter_number = ?", chapter)
+        topics = await rows.fetchall()
+        if not topics:
+            raise HTTPException(404, "Chapter not found. Reload this book.")
+        # A parent may have replaced this chapter with another under the same number.
+        if not any(t["id"] == current_topic_id for t in topics):
+            raise HTTPException(409, "This chapter has changed. Reload the book before deleting it.")
+        if any(t["status"] == "generating" for t in topics):
+            raise HTTPException(409, "A lesson is being prepared in this chapter. Try again when it finishes.")
+
+        # Remove only the selected PDF's pages or the selected topics' ranges.
+        # Adjacent chapters may share a page in a full textbook.
+        await db.execute("""
+            DELETE FROM source_pages WHERE textbook_id = ?
+            AND (EXISTS (SELECT 1 FROM chapter_files f WHERE f.textbook_id = source_pages.textbook_id
+                         AND f.chapter_number = ? AND source_pages.page_number BETWEEN f.start_page AND f.end_page)
+              OR EXISTS (SELECT 1 FROM topics t WHERE t.textbook_id = source_pages.textbook_id
+                         AND t.chapter_number = ? AND source_pages.page_number BETWEEN t.start_page AND t.end_page))
+            AND NOT EXISTS (SELECT 1 FROM topics t WHERE t.textbook_id = source_pages.textbook_id
+                            AND t.chapter_number != ? AND source_pages.page_number BETWEEN t.start_page AND t.end_page)
+        """, (id, chapter_number, chapter_number, chapter_number))
+        removed = await db.execute("DELETE FROM chapter_files WHERE textbook_id = ? AND chapter_number = ?", chapter)
+        if not removed.rowcount:
+            # Keep the original multi-chapter PDF intact. Future rebuilds must use
+            # the surviving chapters' saved text instead of rediscovering chapters.
+            await db.execute("UPDATE textbooks SET preserve_chapters = 1 WHERE id = ?", (id,))
+        await db.execute("DELETE FROM topics WHERE textbook_id = ? AND chapter_number = ?", chapter)
+        await db.execute("""DELETE FROM source_pages WHERE textbook_id = ?
+            AND NOT EXISTS (SELECT 1 FROM topics WHERE textbook_id = ?)""", (id, id))
+        await db.execute("""UPDATE textbooks SET page_count =
+            (SELECT COUNT(*) FROM source_pages WHERE textbook_id = ?) WHERE id = ?""", (id, id))
+        await db.commit()
+        return {"deleted": chapter_number}
+    finally:
+        await db.close()
+
+
 async def _check_unused_draft(db, textbook_id, current_topic_id):
     cursor = await db.execute("""
         SELECT t.id, t.status, t.flagged,
@@ -276,15 +324,17 @@ async def rebuild_topics(id: str, current_topic_id: str, parent: dict = Depends(
     db = await get_db()
     try:
         book = await verify_textbook_ownership(id, parent["id"], db)
-        await _check_unused_draft(db, id, current_topic_id)
+        original = await _check_unused_draft(db, id, current_topic_id)
         prepared = await plan_saved_textbook(db, id, book["title"], book["subject_tag"], book["grade"])
         # Inference can take time. Recheck under the write lock before replacing drafts.
         await lock_for_update(db, "SELECT id FROM textbooks WHERE id = ?", (id,))
         latest = await verify_textbook_ownership(id, parent["id"], db)
         if latest["page_count"] != book["page_count"]:
-            raise HTTPException(409, "New chapters were added. Reload this book before rebuilding.")
+            raise HTTPException(409, "Chapters changed. Reload this book before rebuilding.")
         await lock_for_update(db, "SELECT id FROM topics WHERE textbook_id = ? ORDER BY id", (id,))
         topics = await _check_unused_draft(db, id, current_topic_id)
+        if {t["id"] for t in topics} != {t["id"] for t in original}:
+            raise HTTPException(409, "Chapters changed. Reload this book before rebuilding.")
         return await run_textbook_chunking_agent(
             id, book["grade"], book["subject_tag"], db,
             is_fallback_title=any(t["flagged"] for t in topics), prepared=prepared,

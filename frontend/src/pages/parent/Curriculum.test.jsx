@@ -34,6 +34,64 @@ async function chooseShapes() {
   fireEvent.click(await screen.findByRole('button', { name: /My Shapes/ }));
 }
 
+function enableDialog(dialog) {
+  // jsdom does not yet implement the native dialog methods.
+  dialog.showModal = () => { dialog.open = true; };
+  dialog.close = () => { dialog.open = false; };
+}
+
+describe('Delete chapter', () => {
+  beforeEach(() => {
+    api.getTextbooks.mockResolvedValue([book]);
+    vi.spyOn(api, 'deleteTextbook');
+    vi.spyOn(api, 'deleteChapter').mockResolvedValue({ deleted: 1 });
+  });
+
+  it('confirms only the chosen chapter and keeps the book and sibling chapters open', async () => {
+    api.getTopics.mockResolvedValue([
+      topic, { ...topic, id: 'another', topic_number: 2, name: 'Circles' },
+      { ...topic, id: 'other', chapter_number: 3, chapter_title: 'Patterns', name: 'Repeating patterns' }
+    ]);
+    render(<MemoryRouter><Curriculum /></MemoryRouter>);
+    await chooseShapes();
+    fireEvent.click(await screen.findByRole('button', { name: /Chapter 3: Patterns/ }));
+    const remove = screen.getAllByRole('button', { name: 'Delete chapter' })[0];
+    enableDialog(remove.nextElementSibling);
+    fireEvent.click(remove);
+    const prompt = screen.getByRole('dialog', { name: 'Delete chapter?' });
+    expect(prompt).toHaveTextContent('Chapter 1: Shapes and Space');
+    expect(prompt).toHaveTextContent(/other chapters will stay/);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(api.deleteChapter).not.toHaveBeenCalled();
+    fireEvent.click(remove);
+    fireEvent.click(screen.getByRole('button', { name: 'Delete permanently' }));
+    expect(await screen.findByRole('status')).toHaveTextContent(/Deleted Chapter 1/);
+    expect(api.deleteChapter).toHaveBeenCalledWith(book.id, 1, topic.id);
+    expect(api.deleteTextbook).not.toHaveBeenCalled();
+    expect(screen.queryByText(/Recognising shapes|Circles/)).not.toBeInTheDocument();
+    expect(screen.getByText(/Repeating patterns/)).toBeInTheDocument();
+    expect(screen.getByText(/1 chapter · 1 topic/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /My Shapes/ })).toHaveAttribute('aria-pressed', 'true');
+  });
+
+  it('retains the last chapter on error and shows an empty textbook after a successful retry', async () => {
+    api.deleteChapter.mockRejectedValueOnce(new Error('Lesson in progress'));
+    render(<MemoryRouter><Curriculum /></MemoryRouter>);
+    await chooseShapes();
+    const remove = await screen.findByRole('button', { name: 'Delete chapter' });
+    enableDialog(remove.nextElementSibling);
+    fireEvent.click(remove);
+    const confirm = screen.getByRole('button', { name: 'Delete permanently' });
+    fireEvent.click(confirm);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Lesson in progress');
+    expect(screen.getByText(/Recognising shapes/)).toBeInTheDocument();
+    fireEvent.click(confirm);
+    expect(await screen.findByText(/No chapters yet/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Delete textbook' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Rebuild topics' })).not.toBeInTheDocument();
+  });
+});
+
 describe('Delete textbook', () => {
   beforeEach(async () => {
     api.getTextbooks.mockResolvedValue([book, { ...book, id: 'other', title: 'Patterns' }]);
@@ -41,10 +99,7 @@ describe('Delete textbook', () => {
     const { container } = render(<MemoryRouter><Curriculum /></MemoryRouter>);
     await chooseShapes();
     const remove = await screen.findByRole('button', { name: 'Delete textbook' });
-    // jsdom does not yet implement the native dialog methods.
-    const dialog = container.querySelector('dialog');
-    dialog.showModal = () => { dialog.open = true; };
-    dialog.close = () => { dialog.open = false; };
+    enableDialog(container.querySelector('dialog'));
     fireEvent.click(remove);
   });
 

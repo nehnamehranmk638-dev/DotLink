@@ -1,4 +1,5 @@
 import asyncio
+import json
 import re
 import uuid
 from typing import Dict, Any, List, Optional
@@ -272,6 +273,34 @@ async def _saved_chapter(db, textbook_id, chapter_number, subject):
     return CurriculumHierarchySubmission(subject_tag=subject, chapters=[chapter])
 
 
+async def _remaining_chapter_plans(db, textbook_id, pages, subject, grade):
+    """Rebuild edited full books from surviving topic fragments, even on shared pages."""
+    cursor = await db.execute("""
+        SELECT t.chapter_number, t.chapter_title, t.chapter_name, t.start_page, t.end_page, s.args_json
+        FROM topics t LEFT JOIN agent_steps s ON s.topic_id = t.id AND s.tool_name = 'topic_source'
+        WHERE t.textbook_id = ? AND NOT EXISTS (
+            SELECT 1 FROM chapter_files f WHERE f.textbook_id = t.textbook_id AND f.chapter_number = t.chapter_number
+        ) ORDER BY t.chapter_number, t.topic_number
+    """, (textbook_id,))
+    chapters = {}
+    for row in await cursor.fetchall():
+        title = row["chapter_title"] or row["chapter_name"]
+        _, fragments = chapters.setdefault(row["chapter_number"], (title, {}))
+        if row["args_json"]:
+            for p in json.loads(row["args_json"])["pages"]:
+                fragments.setdefault(p["page_number"], []).append(p["text"])
+        else:
+            # Legacy uploads only stored page ranges, without topic snapshots.
+            for p in pages:
+                if row["start_page"] <= p["page_number"] <= row["end_page"]:
+                    fragments.setdefault(p["page_number"], [p["text"]])
+    plans = []
+    for number, (title, fragments) in chapters.items():
+        source = [{"page_number": n, "text": "\n".join(text)} for n, text in sorted(fragments.items())]
+        plans.append(await plan_textbook(source, title, subject, grade, fixed_number=number))
+    return plans
+
+
 async def plan_saved_textbook(db, textbook_id, title, subject, grade):
     cursor = await db.execute("""
         SELECT page_number, text FROM source_pages WHERE textbook_id = ? ORDER BY page_number
@@ -280,18 +309,22 @@ async def plan_saved_textbook(db, textbook_id, title, subject, grade):
     files = await db.execute("""SELECT chapter_number, chapter_title, start_page, end_page
         FROM chapter_files WHERE textbook_id = ? ORDER BY start_page""", (textbook_id,))
     segments = await files.fetchall()
-    if not segments:
-        return await plan_textbook(pages, title, subject, grade)
+    book = await db.execute("SELECT preserve_chapters FROM textbooks WHERE id = ?", (textbook_id,))
     # A rebuild must respect the parent's chapter boundaries, even if PDFs
     # were added out of order or after a complete textbook.
-    plans = []
-    original = [p for p in pages if p["page_number"] < segments[0]["start_page"]]
-    if original:
-        plans.append(await plan_textbook(original, title, subject, grade))
+    if (await book.fetchone())["preserve_chapters"]:
+        plans = await _remaining_chapter_plans(db, textbook_id, pages, subject, grade)
+    else:
+        plans = []
+        original = [p for p in pages if not segments or p["page_number"] < segments[0]["start_page"]]
+        if original:
+            plans.append(await plan_textbook(original, title, subject, grade))
     for part in segments:
         source = [p for p in pages if part["start_page"] <= p["page_number"] <= part["end_page"]]
         plans.append(await plan_textbook(source, part["chapter_title"], subject, grade,
                                          fixed_number=part["chapter_number"]))
+    if not plans:
+        raise ValueError("No chapters remain. Add a chapter to this textbook first.")
     return combine_plans(plans, subject)
 
 

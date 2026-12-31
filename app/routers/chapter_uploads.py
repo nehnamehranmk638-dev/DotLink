@@ -100,7 +100,7 @@ async def check_book(db, parent_id, book_id, subject, grade, title, chapters):
         if any(key(b["title"]) == key(title) and key(b["subject_tag"]) == key(subject)
                for b in await books.fetchall()):
             raise HTTPException(409, "This textbook already exists. Select it from the textbook list.")
-        return 0
+        return 0, 0
     book = await verify_textbook_ownership(book_id, parent_id, db)
     if book["grade"] != grade or key(book["subject_tag"]) != key(subject):
         raise HTTPException(400, "Choose a textbook for this subject and grade.")
@@ -111,7 +111,10 @@ async def check_book(db, parent_id, book_id, subject, grade, title, chapters):
         if any(row["chapter_number"] == chapter.number or
                key(row["chapter_title"] or row["chapter_name"]) == key(chapter.title) for row in existing):
             raise HTTPException(409, f"Chapter {chapter.number} or “{chapter.title}” already exists in this book.")
-    return book["page_count"]
+    # Deleting a chapter leaves gaps in the original page references.
+    pages = await db.execute("SELECT COALESCE(MAX(page_number), 0) AS last_page FROM source_pages WHERE textbook_id = ?",
+                             (book_id,))
+    return book["page_count"], (await pages.fetchone())["last_page"]
 
 
 @router.post("/upload-chapters")
@@ -131,7 +134,7 @@ async def upload_chapters(files: list[UploadFile] = File(...), chapters: str = F
     args = (parent["id"], textbook_id, subject, grade, title, items)
     db = await get_db()
     try:
-        original_count = await check_book(db, *args)
+        original_count, last_page = await check_book(db, *args)
         known = await db.execute("SELECT fingerprint FROM chapter_files WHERE textbook_id = ?", (textbook_id,))
         fingerprints = {r["fingerprint"] for r in await known.fetchall()}
     finally:
@@ -139,7 +142,7 @@ async def upload_chapters(files: list[UploadFile] = File(...), chapters: str = F
 
     # Plan the entire batch before taking a write lock. Page offsets stay stable
     # even when parents upload chapter 5 before chapter 1.
-    offset = original_count
+    offset = last_page
     documents, source, plans = [], [], []
     book_id = textbook_id or str(uuid.uuid4())
     for chapter, file in sorted(zip(items, files), key=lambda pair: pair[0].number):
@@ -164,13 +167,13 @@ async def upload_chapters(files: list[UploadFile] = File(...), chapters: str = F
             await lock_for_update(db, "SELECT id FROM textbooks WHERE id = ?", (book_id,))
         else:
             await lock_for_update(db, "SELECT id FROM profiles WHERE id = ?", (parent["id"],))
-        if await check_book(db, *args) != original_count:
+        if await check_book(db, *args) != (original_count, last_page):
             raise HTTPException(409, "This book changed during upload. Check the chapter numbers and try again.")
         if not textbook_id:
             await db.execute("""INSERT INTO textbooks (id, parent_id, grade, subject_tag, title, ncert_code, page_count)
                 VALUES (?, ?, ?, ?, ?, ?, ?)""", (book_id, parent["id"], grade, subject, title, f"chapters_{book_id}", offset))
         else:
-            await db.execute("UPDATE textbooks SET page_count = ? WHERE id = ?", (offset, book_id))
+            await db.execute("UPDATE textbooks SET page_count = ? WHERE id = ?", (original_count + len(source), book_id))
         await db.executemany("""INSERT INTO chapter_files
             (textbook_id, chapter_number, chapter_title, start_page, end_page, fingerprint, content)
             VALUES (?, ?, ?, ?, ?, ?, ?)""", documents)

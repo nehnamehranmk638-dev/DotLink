@@ -25,6 +25,7 @@ it('uses live login and textbook reads in the isolated cloud preview, blocking e
   await expect(api.signup('test', 'test@example.com', 'placeholder', true)).rejects.toThrow('view-only');
   await expect(api.uploadAndChunkTextbook(new FormData())).rejects.toThrow('view-only');
   await expect(api.deleteTextbook('book')).rejects.toThrow('view-only');
+  await expect(api.deleteChapter('book', 2, 'topic')).rejects.toThrow('view-only');
   await expect(api.rebuildTopics('book', 'topic')).rejects.toThrow('view-only');
   await expect(api.generateLesson('topic')).rejects.toThrow('view-only');
   await expect(api.generateLesson('topic', { onlyIfMissing: true })).rejects.toThrow('view-only');
@@ -32,6 +33,17 @@ it('uses live login and textbook reads in the isolated cloud preview, blocking e
   expect(fetchMock).toHaveBeenCalledTimes(3);
   api.logout();
   expect(sessionStorage.getItem('dotlink_token')).toBeNull();
+});
+
+it('targets one chapter with a topic ID from the current outline', async () => {
+  const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ deleted: 2 }) });
+  vi.stubGlobal('fetch', fetchMock);
+  const { api } = await import('./api');
+  await api.deleteChapter('book', 2, 'topic-3');
+  const [url, options] = fetchMock.mock.calls[0];
+  expect(new URL(url).pathname).toEqual('/textbooks/book/chapters/2');
+  expect(new URL(url).searchParams.get('current_topic_id')).toEqual('topic-3');
+  expect(options.method).toBe('DELETE');
 });
 
 it('deletes a textbook by ID and passes back the reason if blocked', async () => {
