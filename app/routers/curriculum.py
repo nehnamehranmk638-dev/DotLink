@@ -18,7 +18,7 @@ from app.models.schemas import (
 )
 from app.agents.ncert_agent import run_ncert_fetch_and_chunk
 from app.agents.chunking_agent import plan_saved_textbook, plan_textbook, run_textbook_chunking_agent
-from app.services.pdf_ncert import (ingest_uploaded_textbook, extract_pdf_pages, read_scanned_pages,
+from app.services.pdf_ncert import (ingest_uploaded_textbook, extract_pdf_pages, read_scanned_pages, local_pdf_for_deletion,
                                     validate_selectable_text, extract_metadata_from_pages)
 from app.agents.lesson_revision_agent import run_lesson_and_revision_agent
 from app.agents.quiz_agent import run_quiz_agent
@@ -226,6 +226,33 @@ async def list_textbooks(parent: dict = Depends(get_current_parent)):
         ]
     finally:
         await db.close()
+
+@router.delete("/textbooks/{id}")
+async def delete_textbook(id: str, parent: dict = Depends(get_current_parent)):
+    db = await get_db()
+    try:
+        await lock_for_update(db, "SELECT id FROM textbooks WHERE id = ? AND parent_id = ?", (id, parent["id"]))
+        book = await verify_textbook_ownership(id, parent["id"], db)
+        await lock_for_update(db, "SELECT id FROM topics WHERE textbook_id = ? ORDER BY id", (id,))
+        running = await db.execute("SELECT 1 FROM topics WHERE textbook_id = ? AND status = 'generating' LIMIT 1", (id,))
+        if await running.fetchone():
+            raise HTTPException(409, "A lesson is being prepared. Try deleting this textbook when it finishes.")
+
+        pdf = await local_pdf_for_deletion(db, book)
+        # Foreign keys cascade to PDF blobs, topics, lessons and learner activity.
+        await db.execute("DELETE FROM textbooks WHERE id = ? AND parent_id = ?", (id, parent["id"]))
+        await db.commit()
+    finally:
+        await db.close()
+
+    # Never remove a local file before the database commit succeeds.
+    if pdf:
+        try:
+            await asyncio.to_thread(pdf.unlink, missing_ok=True)
+        except OSError:
+            return {"deleted": id, "warning": "The textbook was deleted, but its local PDF could not be removed."}
+    return {"deleted": id}
+
 
 async def _check_unused_draft(db, textbook_id, current_topic_id):
     cursor = await db.execute("""

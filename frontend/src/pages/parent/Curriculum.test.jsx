@@ -34,6 +34,47 @@ async function chooseShapes() {
   fireEvent.click(await screen.findByRole('button', { name: /My Shapes/ }));
 }
 
+describe('Delete textbook', () => {
+  beforeEach(async () => {
+    api.getTextbooks.mockResolvedValue([book, { ...book, id: 'other', title: 'Patterns' }]);
+    vi.spyOn(api, 'deleteTextbook').mockResolvedValue({ deleted: book.id });
+    const { container } = render(<MemoryRouter><Curriculum /></MemoryRouter>);
+    await chooseShapes();
+    const remove = await screen.findByRole('button', { name: 'Delete textbook' });
+    // jsdom does not yet implement the native dialog methods.
+    const dialog = container.querySelector('dialog');
+    dialog.showModal = () => { dialog.open = true; };
+    dialog.close = () => { dialog.open = false; };
+    fireEvent.click(remove);
+  });
+
+  it('names the book and allows cancellation without deleting anything', () => {
+    const prompt = screen.getByRole('dialog', { name: 'Delete textbook?' });
+    expect(prompt).toHaveTextContent('My Shapes');
+    expect(prompt).toHaveTextContent(/all learners/i);
+    expect(prompt).toHaveTextContent(/cannot be undone/);
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(api.deleteTextbook).not.toHaveBeenCalled();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.getByText(/Recognising shapes/)).toBeInTheDocument();
+  });
+
+  it('keeps the book after a failure and removes only the confirmed book on retry', async () => {
+    api.deleteTextbook.mockRejectedValueOnce(new Error('Lesson in progress'));
+    const confirm = screen.getByRole('button', { name: 'Delete permanently' });
+    fireEvent.click(confirm);
+    expect(await screen.findByRole('alert')).toHaveTextContent('Lesson in progress');
+    expect(screen.getByText(/Recognising shapes/)).toBeInTheDocument();
+    fireEvent.click(confirm);
+    expect(confirm).toBeDisabled();
+    expect(await screen.findByRole('status')).toHaveTextContent(/Deleted.*My Shapes/);
+    expect(api.deleteTextbook.mock.calls).toEqual([[book.id], [book.id]]);
+    expect(screen.queryByRole('button', { name: /My Shapes/ })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Recognising shapes/)).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Patterns/ })).toBeInTheDocument();
+  });
+});
+
 describe('Uploaded textbooks', () => {
   it('shows a flat list of books across subjects with grades', async () => {
     api.getTextbooks.mockResolvedValue([

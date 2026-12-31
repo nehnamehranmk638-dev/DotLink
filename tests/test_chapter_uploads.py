@@ -1,11 +1,13 @@
 import io
 import json
 import uuid
+from pathlib import Path
 
 import pytest
 from httpx import AsyncClient, ASGITransport
 
 from app.db import get_db, init_db
+from app.config import settings
 from app.deps import create_access_token
 from app.main import app
 from pypdf import PdfWriter
@@ -51,6 +53,75 @@ async def send(client, docs, book=None, subject="English"):
         fields["title"] = "Stories"
     return await client.post("/curriculum/upload-chapters", data=fields,
                              files=[("files", (f"{n}.pdf", body, "application/pdf")) for n, _, body in docs])
+
+
+@pytest.mark.asyncio
+async def test_delete_textbook_is_owner_scoped_and_removes_only_its_material(family):
+    client, learner, db = family
+    upload = await client.post("/curriculum/upload-textbook", files={"file": ("book.pdf", pdf("Chapter 1: Rain"))},
+                               data={"title": "Weather", "subject_tag": "English", "grade": 4})
+    book = upload.json()["textbook_id"]
+    first = upload.json()["topics"][0]["id"]
+    assert (await send(client, [(2, "Snow", pdf("Snow"))], book)).status_code == 200
+    other = (await send(client, [(1, "Ocean", pdf("Ocean"))])).json()["textbook_id"]
+    row = await (await db.execute("SELECT storage_path FROM textbooks WHERE id = ?", (book,))).fetchone()
+    path = Path(settings.STORAGE_LOCAL_DIR) / row["storage_path"]
+    assert path.is_file()
+    assert (await client.post(f"/topics/{first}/generate?only_if_missing=true")).status_code == 200
+    session = await client.post("/sessions/start-or-resume", json={"child_id": learner, "topic_id": first})
+    assert session.json()["session_id"]
+
+    stranger = str(uuid.uuid4())
+    await db.execute("INSERT INTO profiles (id,name,email,consent_given) VALUES (?, 'Other', ?, 1)",
+                     (stranger, stranger + '@test.example'))
+    await db.commit()
+    url = f"/textbooks/{book}"
+    denied = await client.delete(url, headers={"Authorization": "Bearer " + create_access_token({"sub": stranger})})
+    assert denied.status_code == 404 and path.is_file()
+    assert (await client.delete(url)).json() == {"deleted": book}
+    assert not path.exists()
+    assert (await client.delete(url)).status_code == 404
+    assert [b["id"] for b in (await client.get("/textbooks")).json()] == [other]
+    assert (await client.get(f"/textbooks/{other}/topics")).json()[0]["chapter_title"] == "Ocean"
+    for table in ("chapter_files", "source_pages", "topics"):
+        assert not await (await db.execute(f"SELECT 1 FROM {table} WHERE textbook_id = ?", (book,))).fetchone()
+    for table in ("sessions", "questions", "agent_steps", "lesson_bundles"):
+        assert not await (await db.execute(f"SELECT 1 FROM {table} WHERE topic_id = ?", (first,))).fetchone()
+    assert (await client.get(f"/play/topics/{learner}")).json()["topics"] == []
+
+
+@pytest.mark.asyncio
+async def test_delete_waits_for_generation_and_keeps_shared_local_pdf(family):
+    client, _, db = family
+    book = (await send(client, [(1, "Clouds", pdf("Clouds"))])).json()["textbook_id"]
+    parent = (await (await db.execute("SELECT parent_id FROM textbooks WHERE id=?", (book,))).fetchone())["parent_id"]
+    relative = f"{parent}/shared.pdf"
+    path = Path(settings.STORAGE_LOCAL_DIR) / relative
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(pdf("Clouds"))
+    await db.execute("UPDATE textbooks SET storage_path=? WHERE id=?", (relative, book))
+    await db.execute("""INSERT INTO textbooks (id, parent_id, grade, subject_tag, title, ncert_code, storage_path)
+        VALUES (?, ?, 4, 'Science', 'Shared', 'old', ?)""", (str(uuid.uuid4()), parent, relative))
+    await db.execute("UPDATE topics SET status='generating' WHERE textbook_id=?", (book,))
+    await db.commit()
+    assert (await client.delete(f"/textbooks/{book}")).status_code == 409
+    assert len((await client.get("/textbooks")).json()) == 2
+    await db.execute("UPDATE topics SET status='chunked' WHERE textbook_id=?", (book,))
+    await db.commit()
+    assert (await client.delete(f"/textbooks/{book}")).status_code == 200
+    assert path.is_file()
+
+
+@pytest.mark.asyncio
+async def test_delete_leaves_files_outside_app_storage_alone(family, tmp_path):
+    client, _, db = family
+    book = (await send(client, [(1, "Clouds", pdf("Clouds"))])).json()["textbook_id"]
+    original = tmp_path / "original.pdf"
+    original.write_bytes(pdf("Original"))
+    await db.execute("UPDATE textbooks SET storage_path=? WHERE id=?", (str(original), book))
+    await db.commit()
+    assert (await client.delete(f"/textbooks/{book}")).status_code == 200
+    assert original.is_file()
 
 
 @pytest.mark.asyncio
@@ -100,7 +171,6 @@ async def test_duplicate_and_invalid_batches_leave_book_unchanged(family):
 
 @pytest.mark.asyncio
 async def test_heading_free_chapter_can_have_multiple_ai_topics_but_one_parent_title(family, monkeypatch):
-    from app.config import settings
     from app.services.llm import llm_service
 
     client, _, _ = family

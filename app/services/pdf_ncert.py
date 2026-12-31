@@ -106,6 +106,35 @@ def _store_local_pdf(storage_path, pdf_bytes):
     destination.write_bytes(pdf_bytes)
 
 
+async def local_pdf_for_deletion(db, book):
+    """Only remove a private, unshared copy inside DotLink's local storage."""
+    if isinstance(db, PostgresDatabase) or not book["storage_path"]:
+        return None
+    root = Path(settings.STORAGE_LOCAL_DIR).resolve()
+
+    def local_path(row):
+        # Older installs stored ./local_storage/<book>.pdf, or reused a
+        # filename inside the parent's folder across several uploads.
+        stored = Path(row["storage_path"].replace("\\", "/"))
+        if stored.parent == Path(root.name):
+            return root / stored.name
+        return root / stored
+
+    path = local_path(book)
+    if path.suffix.lower() != ".pdf" or path.is_symlink() or not path.is_file():
+        return None
+    resolved = path.resolve()
+    if not resolved.is_relative_to(root):
+        return None
+    if resolved.parent != root / book["parent_id"] and resolved != root / f"{book['id']}.pdf":
+        return None
+    others = await db.execute("SELECT storage_path FROM textbooks WHERE id != ? AND storage_path IS NOT NULL",
+                              (book["id"],))
+    if any(local_path(other).resolve() == resolved for other in await others.fetchall()):
+        return None
+    return resolved
+
+
 def find_running_headers_and_footers(pages) -> Set[str]:
     """
     Identifies lines that appear repeatedly at the top or bottom of pages across the document.

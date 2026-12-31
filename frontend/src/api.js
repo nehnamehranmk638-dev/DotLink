@@ -176,6 +176,17 @@ export const api = {
     return res.json();
   },
 
+  async deleteTextbook(textbookId) {
+    const res = await request(`/textbooks/${encodeURIComponent(textbookId)}`, {
+      method: 'DELETE', headers: getAuthHeader()
+    });
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new Error(formatErrorMessage(err, 'Could not delete the textbook. Please try again.'));
+    }
+    return res.json();
+  },
+
   async getTopics(textbookId) {
     const res = await request(`/textbooks/${textbookId}/topics`, {
       headers: { ...getAuthHeader() }

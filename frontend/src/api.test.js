@@ -24,6 +24,7 @@ it('uses live login and textbook reads in the isolated cloud preview, blocking e
   expect(sessionStorage.getItem('dotlink_token')).toBe('preview-only');
   await expect(api.signup('test', 'test@example.com', 'placeholder', true)).rejects.toThrow('view-only');
   await expect(api.uploadAndChunkTextbook(new FormData())).rejects.toThrow('view-only');
+  await expect(api.deleteTextbook('book')).rejects.toThrow('view-only');
   await expect(api.rebuildTopics('book', 'topic')).rejects.toThrow('view-only');
   await expect(api.generateLesson('topic')).rejects.toThrow('view-only');
   await expect(api.generateLesson('topic', { onlyIfMissing: true })).rejects.toThrow('view-only');
@@ -31,6 +32,15 @@ it('uses live login and textbook reads in the isolated cloud preview, blocking e
   expect(fetchMock).toHaveBeenCalledTimes(3);
   api.logout();
   expect(sessionStorage.getItem('dotlink_token')).toBeNull();
+});
+
+it('deletes a textbook by ID and passes back the reason if blocked', async () => {
+  const fetchMock = vi.fn().mockResolvedValue({ ok: false, json: async () => ({ detail: 'Lesson in progress' }) });
+  vi.stubGlobal('fetch', fetchMock);
+  const { api } = await import('./api');
+  await expect(api.deleteTextbook('book-1')).rejects.toThrow('Lesson in progress');
+  expect(new URL(fetchMock.mock.calls[0][0]).pathname).toBe('/textbooks/book-1');
+  expect(fetchMock.mock.calls[0][1].method).toBe('DELETE');
 });
 
 it('requests generation only when missing for the picker and keeps explicit regeneration separate', async () => {

@@ -20,6 +20,49 @@ function outlineMessage(result) {
   return `Found ${counts} using ${method}.`;
 }
 
+function DeleteTextbook({ book, disabled, onDeleted }) {
+  const dialog = useRef(null);
+  const [deleting, setDeleting] = useState(false);
+  const [error, setError] = useState('');
+
+  async function confirmDelete() {
+    if (deleting || disabled) return;
+    setDeleting(true);
+    setError('');
+    try {
+      const result = await api.deleteTextbook(book.id);
+      dialog.current?.close();
+      onDeleted(book, result.warning);
+    } catch (err) {
+      setError(err.message || 'Could not delete the textbook. Please try again.');
+      setDeleting(false);
+    }
+  }
+
+  return (
+    <>
+      <button type="button" className="book-delete" disabled={disabled}
+        onClick={() => { setError(''); dialog.current.showModal(); }}>
+        Delete textbook
+      </button>
+      <dialog className="book-delete-dialog" ref={dialog} aria-labelledby="delete-book-title"
+        aria-describedby="delete-book-details delete-book-warning" onCancel={event => { if (deleting) event.preventDefault(); }}>
+        <h3 id="delete-book-title">Delete textbook?</h3>
+        <p id="delete-book-details"><strong>{book.title}</strong> · {book.subject_tag} · Grade {book.grade}</p>
+        <p id="delete-book-warning">This removes the book’s uploaded PDFs, chapters, lessons and quizzes.
+          All learners on your account will lose their progress in this book. This cannot be undone.</p>
+        {error && <p role="alert">{error}</p>}
+        <div className="book-delete-actions">
+          <button type="button" disabled={deleting} onClick={() => dialog.current.close()}>Cancel</button>
+          <button type="button" disabled={deleting || disabled} onClick={confirmDelete}>
+            {deleting ? 'Deleting…' : 'Delete permanently'}
+          </button>
+        </div>
+      </dialog>
+    </>
+  );
+}
+
 export default function Curriculum() {
   const navigate = useNavigate();
   const [activeChild, setActiveChild] = useState(() => api.getActiveChild());
@@ -31,6 +74,7 @@ export default function Curriculum() {
   const [loadingTopics, setLoadingTopics] = useState(false);
   const [topicError, setTopicError] = useState('');
   const selection = useRef(0);
+  const libraryRequest = useRef(0);
   const lastUpload = useRef(null);
 
   // Upload & Tag State
@@ -54,13 +98,18 @@ export default function Curriculum() {
   const fileInputRef = useRef(null);
 
   const loadBooks = useCallback(() => {
+    const request = ++libraryRequest.current;
     return api.getTextbooks().then(books => {
+      if (request !== libraryRequest.current) return;
       const recent = lastUpload.current;
       setTextbooks(recent && !books.some(book => book.id === recent.id) ? [recent, ...books] : books);
       setCurriculumError('');
     }).catch(err => {
+      if (request !== libraryRequest.current) return;
       setCurriculumError(`Couldn't load your textbooks. ${err.message || 'Please try again.'}`);
-    }).finally(() => setLoadingBooks(false));
+    }).finally(() => {
+      if (request === libraryRequest.current) setLoadingBooks(false);
+    });
   }, []);
 
   useEffect(() => {
@@ -239,6 +288,22 @@ export default function Curriculum() {
     animate('.icon-arrow', { opacity: 1, scale: 1, translateY: 0, duration: 0 });
   };
 
+  const handleDeleted = (book, warning) => {
+    // Ignore any outstanding library or topic reads from before the deletion.
+    libraryRequest.current++;
+    selection.current++;
+    if (lastUpload.current?.id === book.id) lastUpload.current = null;
+    setTextbooks(books => books.filter(item => item.id !== book.id));
+    setBookId(null);
+    setTopics([]);
+    setExpandedChapters({});
+    setTopicError('');
+    setLoadingBooks(false);
+    setLoadingTopics(false);
+    setStatusMessage(warning ? '' : `Deleted “${book.title}”.`);
+    setErrorMessage(warning || '');
+  };
+
   const handleRebuildTopics = async () => {
     setRebuilding(true);
     setCurriculumError('');
@@ -402,6 +467,7 @@ export default function Curriculum() {
         )}
         {statusMessage && (
           <div
+            role="status"
             style={{
               backgroundColor: '#d1fae5',
               border: '3px solid #6ee7b7',
@@ -686,15 +752,17 @@ export default function Curriculum() {
               </div>
             )}
             {loadingTopics && <p role="status">Loading chapters…</p>}
-            {selectedTextbook && !loadingTopics && (!topicError || topics.length > 0) && (
+            {selectedTextbook && !loadingTopics && (
               <div>
                 <div style={{ borderTop: '2px dashed #cca9ef', paddingTop: '20px', marginBottom: '20px' }}>
-                  <h3 style={{ fontSize: '20px', fontWeight: 800, margin: '0 0 4px 0', color: '#4a315d' }}>
-                    {selectedTextbook.title}
-                  </h3>
-                  <p style={{ color: '#6b7280', fontSize: '14px', fontWeight: 600, margin: 0 }}>
+                  <div className="book-heading">
+                    <h3>{selectedTextbook.title}</h3>
+                    {!cloudPreview && <DeleteTextbook key={selectedTextbook.id} book={selectedTextbook}
+                      disabled={loadingAction || rebuilding} onDeleted={handleDeleted} />}
+                  </div>
+                  {(!topicError || topics.length > 0) && <p style={{ color: '#6b7280', fontSize: '14px', fontWeight: 600, margin: 0 }}>
                     Subject: {selectedTextbook.subject_tag} · Grade: {selectedTextbook.grade} · {chaptersList.length} {chaptersList.length === 1 ? 'chapter' : 'chapters'} · {topics.length} {topics.length === 1 ? 'topic' : 'topics'}
-                  </p>
+                  </p>}
                   {!cloudPreview && topics.length > 0 && topics.every(t => t.status === 'chunked') && (
                     <button
                       type="button"
@@ -708,7 +776,7 @@ export default function Curriculum() {
                   )}
                 </div>
 
-                {chaptersList.length === 0 ? (
+                {topicError && !chaptersList.length ? null : chaptersList.length === 0 ? (
                   <div style={{ textAlign: 'center', padding: '36px', color: '#6b7280', fontWeight: 600 }}>
                     No topics found for this textbook.
                   </div>
