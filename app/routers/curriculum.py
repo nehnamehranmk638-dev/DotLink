@@ -5,7 +5,8 @@ import traceback
 from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, HTTPException, status, UploadFile, File, Form, BackgroundTasks
 from app.db import get_db, lock_for_update
-from app.deps import get_current_parent, verify_topic_ownership, verify_textbook_ownership
+from app.deps import (authenticated_parent_id, get_current_parent, require_parent_consent,
+                      verify_topic_ownership, verify_textbook_ownership)
 from app.models.schemas import (
     TopicOut,
     TextbookOut,
@@ -203,13 +204,18 @@ async def fetch_and_chunk_ncert(
         )
 
 @router.get("/textbooks", response_model=List[TextbookOut])
-async def list_textbooks(parent: dict = Depends(get_current_parent)):
+async def list_textbooks(parent_id: str = Depends(authenticated_parent_id)):
     db = await get_db()
     try:
+        # Keep the profile row even for an empty library. Check consent and
+        # load the parent's books in one database round trip.
         cursor = await db.execute("""
-            SELECT * FROM textbooks WHERE parent_id = ? ORDER BY created_at DESC
-        """, (parent["id"],))
+            SELECT p.consent_given, b.* FROM profiles p
+            LEFT JOIN textbooks b ON b.parent_id = p.id AND p.consent_given = 1
+            WHERE p.id = ? ORDER BY b.created_at DESC
+        """, (parent_id,))
         rows = await cursor.fetchall()
+        require_parent_consent(rows[0] if rows else None)
         return [
             TextbookOut(
                 id=r["id"],
@@ -222,7 +228,7 @@ async def list_textbooks(parent: dict = Depends(get_current_parent)):
                 page_count=r["page_count"],
                 created_at=str(r["created_at"])
             )
-            for r in rows
+            for r in rows if r["id"] is not None
         ]
     finally:
         await db.close()
@@ -346,16 +352,20 @@ async def rebuild_topics(id: str, current_topic_id: str, parent: dict = Depends(
 
 
 @router.get("/textbooks/{id}/topics", response_model=List[TopicOut])
-async def list_topics_for_textbook(id: str, parent: dict = Depends(get_current_parent)):
+async def list_topics_for_textbook(id: str, parent_id: str = Depends(authenticated_parent_id)):
     db = await get_db()
     try:
-        await verify_textbook_ownership(id, parent["id"], db)
         cursor = await db.execute("""
-            SELECT * FROM topics
-            WHERE textbook_id = ?
-            ORDER BY chapter_number ASC, topic_number ASC, start_page ASC
-        """, (id,))
+            SELECT p.consent_given, b.id AS owned_book, t.* FROM profiles p
+            LEFT JOIN textbooks b ON b.parent_id = p.id AND b.id = ? AND p.consent_given = 1
+            LEFT JOIN topics t ON t.textbook_id = b.id
+            WHERE p.id = ?
+            ORDER BY t.chapter_number ASC, t.topic_number ASC, t.start_page ASC
+        """, (id, parent_id))
         rows = await cursor.fetchall()
+        require_parent_consent(rows[0] if rows else None)
+        if rows[0]["owned_book"] is None:
+            raise HTTPException(404, "Textbook not found or does not belong to the current parent")
         return [
             TopicOut(
                 id=r["id"],
@@ -375,7 +385,7 @@ async def list_topics_for_textbook(id: str, parent: dict = Depends(get_current_p
                 flag_reason=r["flag_reason"] if "flag_reason" in r.keys() else None,
                 created_at=str(r["created_at"])
             )
-            for r in rows
+            for r in rows if r["id"] is not None
         ]
     finally:
         await db.close()

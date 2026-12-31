@@ -56,6 +56,37 @@ async def send(client, docs, book=None, subject="English"):
 
 
 @pytest.mark.asyncio
+async def test_library_reads_check_owner_and_consent_with_one_connection(family, monkeypatch):
+    from app import deps
+    from app.routers import curriculum
+    from unittest.mock import AsyncMock
+
+    client, _, db = family
+    assert (await client.get("/textbooks")).json() == []
+    book = (await send(client, [(1, "Rain", pdf("Chapter 1: Rain"))])).json()["textbook_id"]
+    topics = f"/textbooks/{book}/topics"
+    connect = AsyncMock(wraps=get_db)
+    monkeypatch.setattr(curriculum, "get_db", connect)
+    monkeypatch.setattr(deps, "get_db", connect)
+    assert (await client.get("/textbooks")).json()[0]["id"] == book
+    assert (await client.get(topics)).json()[0]["chapter_title"] == "Rain"
+    assert connect.await_count == 2
+
+    other = str(uuid.uuid4())
+    headers = {"Authorization": "Bearer " + create_access_token({"sub": other})}
+    assert (await client.get("/textbooks", headers=headers)).status_code == 401
+    await db.execute("INSERT INTO profiles (id,name,email,consent_given) VALUES (?, 'Other', ?, 1)",
+                     (other, other + '@test.example'))
+    await db.commit()
+    assert (await client.get(topics, headers=headers)).status_code == 404
+    assert (await client.get("/textbooks", headers=headers)).json() == []
+    await db.execute("UPDATE profiles SET consent_given=0 WHERE id=?", (other,))
+    await db.commit()
+    for path in ("/textbooks", topics):
+        assert (await client.get(path, headers=headers)).status_code == 403
+
+
+@pytest.mark.asyncio
 async def test_delete_one_chapter_preserves_other_progress_and_allows_replacement(family):
     client, learner, db = family
     rain = (1, "Rain", pdf("Chapter 1: Rain"))

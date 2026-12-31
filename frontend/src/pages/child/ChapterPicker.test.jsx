@@ -50,6 +50,81 @@ async function openBook() {
   await choose(/Maths Magic/);
 }
 
+function openTrash(kind, index = 0) {
+  const remove = screen.getAllByRole('button', { name: `Delete ${kind}` })[index];
+  expect(remove.textContent).toBe('');
+  expect(remove.querySelector('svg')).toBeInTheDocument();
+  // jsdom doesn't implement native modal methods.
+  const modal = remove.parentElement.querySelector('dialog');
+  modal.showModal = () => { modal.open = true; };
+  modal.close = () => { modal.open = false; };
+  fireEvent.click(remove);
+  return screen.getByRole('dialog', { name: `Delete ${kind}?` });
+}
+
+it('deletes only the confirmed book from a subject without opening it', async () => {
+  const remove = vi.spyOn(api, 'deleteTextbook').mockResolvedValue({ deleted: maths.id });
+  renderPicker();
+  await choose('Maths');
+  const dialog = openTrash('textbook');
+  expect(dialog).toHaveTextContent('Maths Magic');
+  expect(dialog).toHaveTextContent(/all learners/i);
+  await choose('Cancel');
+  expect(remove).not.toHaveBeenCalled();
+  expect(api.getTopics).not.toHaveBeenCalled();
+  openTrash('textbook');
+  api.getTextbooks.mockResolvedValue([{ ...maths, title: 'Fractions', id: 'other' }]);
+  await choose('Delete permanently');
+  expect(await screen.findByRole('status')).toHaveTextContent(/Deleted.*Maths Magic/);
+  expect(remove).toHaveBeenCalledWith(maths.id);
+  expect(screen.queryByRole('button', { name: /Maths Magic/ })).not.toBeInTheDocument();
+  expect(screen.getByRole('button', { name: /Fractions/ })).toBeInTheDocument();
+});
+
+it('removes the empty subject when the last book is deleted', async () => {
+  vi.spyOn(api, 'deleteTextbook').mockResolvedValue({ deleted: 'science' });
+  renderPicker();
+  await choose('Space Science');
+  openTrash('textbook');
+  api.getTextbooks.mockResolvedValue([maths]);
+  await choose('Delete permanently');
+  expect(await screen.findByRole('button', { name: 'Maths' })).toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'Space Science' })).not.toBeInTheDocument();
+});
+
+it('retries a chapter deletion and keeps sibling progress and the book', async () => {
+  const remove = vi.spyOn(api, 'deleteChapter').mockRejectedValueOnce(new Error('Lesson in progress'))
+    .mockResolvedValue({ deleted: 2 });
+  const deleteBook = vi.spyOn(api, 'deleteTextbook');
+  await openBook();
+  await screen.findByRole('group', { name: 'Chapters' });
+  const dialog = openTrash('chapter', 1);
+  expect(dialog).toHaveTextContent('Chapter 2: Addition');
+  expect(dialog).toHaveTextContent(/other chapters will stay/);
+  await choose('Delete permanently');
+  expect(await screen.findByRole('alert')).toHaveTextContent('Lesson in progress');
+  expect(screen.getByRole('button', { name: /Addition/ })).toBeInTheDocument();
+  api.getTopics.mockResolvedValue([topic, second, { ...topic, id: 'third', topic_number: 3 }]);
+  await choose('Delete permanently');
+  expect(await screen.findByRole('status')).toHaveTextContent(/Deleted.*Addition/);
+  expect(remove).toHaveBeenCalledWith(maths.id, 2, adding.id);
+  expect(deleteBook).not.toHaveBeenCalled();
+  expect(screen.queryByRole('button', { name: /Addition/ })).not.toBeInTheDocument();
+  expect(screen.getByRole('progressbar', { name: 'Chapter 1 progress' })).toHaveAttribute('aria-valuenow', '50');
+});
+
+it('leaves an empty book after the last chapter is deleted', async () => {
+  api.getTopics.mockResolvedValue([topic]);
+  vi.spyOn(api, 'deleteChapter').mockResolvedValue({ deleted: 1 });
+  await openBook();
+  await screen.findByRole('group', { name: 'Chapters' });
+  openTrash('chapter');
+  api.getTopics.mockResolvedValue([]);
+  await choose('Delete permanently');
+  expect(await screen.findByText(/No chapters have been added/)).toBeInTheDocument();
+  expect(screen.getByText('Maths Magic')).toBeInTheDocument();
+});
+
 it('uses only uploaded subject covers, then plain book, chapter and topic lists', async () => {
   renderPicker();
   expect(screen.getByRole('heading', { name: 'Choose a Topic' })).toBeInTheDocument();

@@ -3,63 +3,17 @@
   outline-offset: 3px;
 }
 
-.book-heading, .book-delete-actions {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 10px;
+.book-heading h3 {
   margin-bottom: 6px;
-}
-.book-heading h3, .book-delete-dialog h3 {
   color: #4a315d;
   font-size: 20px;
   font-weight: 800;
   overflow-wrap: anywhere;
 }
-.book-delete, .book-delete-actions button {
-  border-radius: 999px;
-  padding: 7px 16px;
-  background: #fff1f2;
-  color: #a12945;
-  border: 2px solid #fecdd3;
-  font: inherit;
-  font-size: 14px;
-  font-weight: 800;
-  cursor: pointer;
-}
-.book-delete:hover { background: #ffe4e6; }
 .chapter-heading {
   display: flex;
-  align-items: center;
-  flex-wrap: wrap;
   background: #f3e8ff;
 }
-.chapter-heading .book-delete {
-  margin: 8px 16px 8px auto;
-  font-size: 13px;
-  padding: 6px 12px;
-}
-.book-delete-dialog {
-  margin: auto;
-  width: min(440px, calc(100% - 32px));
-  padding: clamp(18px, 5vw, 28px);
-  border: 6px solid #cca9ef;
-  border-radius: 26px;
-  color: #4a315d;
-  background: white;
-  box-shadow: 0 16px 48px #3b2a4933;
-  text-align: left;
-}
-.book-delete-dialog::backdrop { background: #291b3b70; }
-.book-delete-dialog p { margin-top: 12px; line-height: 1.5; overflow-wrap: anywhere; }
-.book-delete-dialog [role="alert"] { color: #a12945; font-weight: 700; }
-.book-delete-actions { justify-content: flex-end; margin: 22px 0 0; }
-.book-delete-actions button:first-child { color: #4a315d; background: #f3e8ff; border-color: #f3e8ff; }
-.book-delete-actions button:last-child { color: white; background: #b33352; border-color: #b33352; }
-.book-delete-actions button:enabled:hover { filter: brightness(.95); }
-.book-delete-actions button:disabled, .book-delete:disabled { opacity: .6; cursor: default; }
-.book-delete-actions button:focus-visible, .book-delete:focus-visible { outline: 3px solid #7c3aed; outline-offset: 3px; }
 
 .upload-details {
   color: #4a315d;

@@ -11,8 +11,11 @@ export default function ParentHub() {
   const [feedbackSubmitted, setFeedbackSubmitted] = useState(false);
 
   useEffect(() => {
+    // Warm the library before the parent opens Upload a Lesson or the picker.
+    // Both pages retry and display errors themselves if this request fails.
+    api.getTextbooks().catch(() => {});
     // Ensure an active child is set in session if available
-    api.getChildren().then((kids) => {
+    if (!api.getActiveChild()) api.getChildren().then((kids) => {
       if (kids && kids.length > 0 && !api.getActiveChild()) {
         api.setActiveChild(kids[0]);
       }

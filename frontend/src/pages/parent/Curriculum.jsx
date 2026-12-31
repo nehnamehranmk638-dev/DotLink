@@ -1,4 +1,4 @@
-import React, { useCallback, useId, useState, useEffect, useRef } from 'react';
+import React, { useCallback, useState, useEffect, useRef } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { animate, createTimeline } from 'animejs';
 import { api, cloudPreview } from '../../api';
@@ -25,63 +25,10 @@ function chapterLabel(chapter) {
   return `Chapter ${chapter.chapter_number}${title ? ': ' + title : ''}`;
 }
 
-function DeleteButton({ book, chapter, disabled, onDeleted }) {
-  const id = useId();
-  const kind = chapter ? 'chapter' : 'textbook';
-  const dialog = useRef(null);
-  const [deleting, setDeleting] = useState(false);
-  const [error, setError] = useState('');
-
-  async function confirmDelete() {
-    if (deleting || disabled) return;
-    setDeleting(true);
-    setError('');
-    try {
-      const result = chapter
-        ? await api.deleteChapter(book.id, chapter.chapter_number, chapter.topics[0].id)
-        : await api.deleteTextbook(book.id);
-      dialog.current?.close();
-      onDeleted(chapter || book, result?.warning);
-    } catch (err) {
-      setError(err.message || `Could not delete the ${kind}. Please try again.`);
-      setDeleting(false);
-    }
-  }
-
-  return (
-    <>
-      <button type="button" className="book-delete" disabled={disabled}
-        aria-describedby={chapter ? `chapter-${chapter.chapter_number}` : undefined}
-        onClick={() => { setError(''); dialog.current.showModal(); }}>
-        Delete {kind}
-      </button>
-      <dialog className="book-delete-dialog" ref={dialog} aria-labelledby={id}
-        aria-describedby={`${id}-details ${id}-warning`} onCancel={event => { if (deleting) event.preventDefault(); }}>
-        <h3 id={id}>Delete {kind}?</h3>
-        <p id={`${id}-details`}>
-          {chapter && <><strong>{chapterLabel(chapter)}</strong><br /></>}
-          {book.title} · {book.subject_tag} · Grade {book.grade}
-        </p>
-        <p id={`${id}-warning`}>{chapter
-          ? 'This removes this chapter’s topics, lessons, quizzes and progress for all learners on your account. The textbook and its other chapters will stay.'
-          : 'This removes the book’s uploaded PDFs, chapters, lessons and quizzes. All learners on your account will lose their progress in this book.'
-        } This cannot be undone.</p>
-        {error && <p role="alert">{error}</p>}
-        <div className="book-delete-actions">
-          <button type="button" disabled={deleting} onClick={() => dialog.current.close()}>Cancel</button>
-          <button type="button" disabled={deleting || disabled} onClick={confirmDelete}>
-            {deleting ? 'Deleting…' : 'Delete permanently'}
-          </button>
-        </div>
-      </dialog>
-    </>
-  );
-}
-
 export default function Curriculum() {
   const navigate = useNavigate();
   const [activeChild, setActiveChild] = useState(() => api.getActiveChild());
-  const [textbooks, setTextbooks] = useState([]);
+  const [textbooks, setTextbooks] = useState(() => api.cachedTextbooks() || []);
   const [loadingBooks, setLoadingBooks] = useState(true);
   const [bookId, setBookId] = useState(null);
   const selectedTextbook = textbooks.find(book => book.id === bookId);
@@ -121,6 +68,7 @@ export default function Curriculum() {
       setCurriculumError('');
     }).catch(err => {
       if (request !== libraryRequest.current) return;
+      if ([401, 403].includes(err.status)) setTextbooks([]);
       setCurriculumError(`Couldn't load your textbooks. ${err.message || 'Please try again.'}`);
     }).finally(() => {
       if (request === libraryRequest.current) setLoadingBooks(false);
@@ -140,7 +88,8 @@ export default function Curriculum() {
 
   const handleSelectTextbook = async (tb, expanded = { 1: true }) => {
     const request = ++selection.current;
-    const cached = lastUpload.current?.id === tb.id ? lastUpload.current.topics : null;
+    const recent = lastUpload.current?.id === tb.id;
+    const cached = recent ? lastUpload.current.topics : api.cachedTopics(tb.id);
     setBookId(tb.id);
     setTopics(cached || []);
     setExpandedChapters(expanded);
@@ -150,9 +99,10 @@ export default function Curriculum() {
       const topList = await api.getTopics(tb.id);
       if (request !== selection.current) return;
       setTopics(topList || []);
-      if (cached) lastUpload.current = null;
+      if (recent) lastUpload.current = null;
     } catch (err) {
       if (request === selection.current) {
+        if ([401, 403, 404].includes(err.status)) setTopics([]);
         setTopicError(`Couldn't load chapters for "${tb.title}". ${err.message || 'Please try again.'}`);
       }
     } finally {
@@ -301,31 +251,6 @@ export default function Curriculum() {
     animate('.ring-fill', { strokeDashoffset: 226, duration: 0 });
     animate('.icon-check', { opacity: 0, scale: 0, duration: 0 });
     animate('.icon-arrow', { opacity: 1, scale: 1, translateY: 0, duration: 0 });
-  };
-
-  const handleDeleted = (book, warning) => {
-    // Ignore any outstanding library or topic reads from before the deletion.
-    libraryRequest.current++;
-    selection.current++;
-    if (lastUpload.current?.id === book.id) lastUpload.current = null;
-    setTextbooks(books => books.filter(item => item.id !== book.id));
-    setBookId(null);
-    setTopics([]);
-    setExpandedChapters({});
-    setTopicError('');
-    setLoadingBooks(false);
-    setLoadingTopics(false);
-    setStatusMessage(warning ? '' : `Deleted “${book.title}”.`);
-    setErrorMessage(warning || '');
-  };
-
-  const handleChapterDeleted = (chapter) => {
-    selection.current++;
-    if (lastUpload.current?.id === bookId) lastUpload.current = null;
-    setTopics(previous => previous.filter(t => t.chapter_number !== chapter.chapter_number));
-    setTopicError('');
-    setErrorMessage('');
-    setStatusMessage(`Deleted Chapter ${chapter.chapter_number} from “${selectedTextbook.title}”.`);
   };
 
   const handleRebuildTopics = async () => {
@@ -711,7 +636,7 @@ export default function Curriculum() {
         {/* ==============================================================
            TEXTBOOK & CHUNKED CHAPTERS BROWSER
            ============================================================== */}
-        {cloudPreview && !curriculumError && textbooks.length === 0 && (
+        {!curriculumError && textbooks.length === 0 && (loadingBooks || cloudPreview) && (
           <p role="status" style={{ textAlign: 'center', fontWeight: 700 }}>
             {loadingBooks ? 'Loading your textbooks…' : 'No textbooks have been uploaded to this account yet.'}
           </p>
@@ -781,8 +706,6 @@ export default function Curriculum() {
                 <div style={{ borderTop: '2px dashed #cca9ef', paddingTop: '20px', marginBottom: '20px' }}>
                   <div className="book-heading">
                     <h3>{selectedTextbook.title}</h3>
-                    {!cloudPreview && <DeleteButton key={selectedTextbook.id} book={selectedTextbook}
-                      disabled={loadingAction || rebuilding} onDeleted={handleDeleted} />}
                   </div>
                   {(!topicError || topics.length > 0) && <p style={{ color: '#6b7280', fontSize: '14px', fontWeight: 600, margin: 0 }}>
                     Subject: {selectedTextbook.subject_tag} · Grade: {selectedTextbook.grade} · {chaptersList.length} {chaptersList.length === 1 ? 'chapter' : 'chapters'} · {topics.length} {topics.length === 1 ? 'topic' : 'topics'}
@@ -839,7 +762,7 @@ export default function Curriculum() {
                               }}
                             >
                               <div>
-                                <span id={`chapter-${ch.chapter_number}`} style={{ fontWeight: 800, fontSize: '18px', color: '#4a315d' }}>
+                                <span style={{ fontWeight: 800, fontSize: '18px', color: '#4a315d' }}>
                                   {chapterLabel(ch)}
                                 </span>
                                 <span style={{ marginLeft: '12px', fontSize: '13px', fontWeight: 700, color: '#7c3aed' }}>
@@ -850,9 +773,6 @@ export default function Curriculum() {
                                 {isExpanded ? '▲' : '▼'}
                               </span>
                             </button>
-                            {!cloudPreview && <DeleteButton book={selectedTextbook} chapter={ch}
-                              key={ch.topics[0].id} disabled={loadingAction || rebuilding}
-                              onDeleted={handleChapterDeleted} />}
                           </div>
 
                           {/* Topics List in Chapter */}

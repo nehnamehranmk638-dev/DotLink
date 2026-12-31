@@ -35,6 +35,62 @@ it('uses live login and textbook reads in the isolated cloud preview, blocking e
   expect(sessionStorage.getItem('dotlink_token')).toBeNull();
 });
 
+it('shares pending library reads, refreshes recent lists, and isolates them by login', async () => {
+  const { api } = await import('./api');
+  const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => [{ id: 'book' }] });
+  vi.stubGlobal('fetch', fetchMock);
+  localStorage.setItem('dotlink_token', 'first-parent');
+  try {
+    await Promise.all([api.getTextbooks(), api.getTextbooks()]);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(api.cachedTextbooks()).toEqual([{ id: 'book' }]);
+    await api.getTextbooks();
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    await api.getTopics('book');
+    localStorage.setItem('dotlink_token', 'second-parent');
+    expect(api.cachedTextbooks()).toBeUndefined();
+    expect(api.cachedTopics('book')).toBeUndefined();
+    await api.getTextbooks();
+    api.logout();
+    expect(api.cachedTextbooks()).toBeUndefined();
+  } finally {
+    localStorage.removeItem('dotlink_token');
+  }
+});
+
+it('discards library responses that started before a deletion', async () => {
+  const { api } = await import('./api');
+  const response = items => ({ ok: true, json: async () => items });
+  let resolveBooks, resolveTopics;
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce(response([{ id: 'a' }, { id: 'b' }]))
+    .mockReturnValueOnce(new Promise(resolve => { resolveBooks = resolve; }))
+    .mockReturnValueOnce(new Promise(resolve => { resolveTopics = resolve; }))
+    .mockResolvedValue(response({ deleted: 'a' }));
+  vi.stubGlobal('fetch', fetchMock);
+  await api.getTextbooks();
+  const pending = Promise.all([api.getTextbooks(), api.getTopics('a')]);
+  await api.deleteTextbook('a');
+  resolveBooks(response([{ id: 'a' }]));
+  resolveTopics(response([{ id: 'old' }]));
+  await pending;
+  expect(api.cachedTextbooks()).toEqual([{ id: 'b' }]);
+  expect(api.cachedTopics('a')).toBeUndefined();
+});
+
+it('invalidates the saved outline after chapter edits and a rebuild', async () => {
+  const { api } = await import('./api');
+  const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => [{ id: 'topic' }] });
+  vi.stubGlobal('fetch', fetchMock);
+  await api.getTopics('book');
+  expect(api.cachedTopics('book')).toEqual([{ id: 'topic' }]);
+  await api.deleteChapter('book', 1, 'topic');
+  expect(api.cachedTopics('book')).toBeUndefined();
+  await api.getTopics('book');
+  await api.rebuildTopics('book', 'topic');
+  expect(api.cachedTopics('book')).toBeUndefined();
+});
+
 it('targets one chapter with a topic ID from the current outline', async () => {
   const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ deleted: 2 }) });
   vi.stubGlobal('fetch', fetchMock);

@@ -49,9 +49,9 @@ def decode_access_token(token: str) -> Dict[str, Any]:
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-async def get_current_parent(
+def authenticated_parent_id(
     credentials: Optional[HTTPAuthorizationCredentials] = Depends(security)
-) -> Dict[str, Any]:
+) -> str:
     if not credentials:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -66,21 +66,22 @@ async def get_current_parent(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Token missing subject identifier",
         )
+    return user_id
 
+
+def require_parent_consent(profile):
+    if not profile:
+        raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Parent profile not found")
+    if not profile["consent_given"]:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, "Parent consent has not been provided")
+
+
+async def get_current_parent(user_id: str = Depends(authenticated_parent_id)) -> Dict[str, Any]:
     db = await get_db()
     try:
         cursor = await db.execute("SELECT * FROM profiles WHERE id = ?", (user_id,))
         profile = await cursor.fetchone()
-        if not profile:
-            raise HTTPException(
-                status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Parent profile not found",
-            )
-        if not profile["consent_given"]:
-            raise HTTPException(
-                status_code=status.HTTP_403_FORBIDDEN,
-                detail="Parent consent has not been provided",
-            )
+        require_parent_consent(profile)
         return dict(profile)
     finally:
         await db.close()

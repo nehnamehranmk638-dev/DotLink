@@ -186,6 +186,56 @@
 }
 
 .pick-list h2 { font-size: 1.3rem; margin-bottom: 4px; }
+.pick-library-row {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  column-gap: clamp(8px, 2vw, 14px);
+}
+.pick-library-row .pick-row { min-width: 0; flex: 1; }
+.pick-library-row .pick-trash {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 44px;
+  height: 44px;
+  border: 2px solid #fecdd3;
+  border-radius: 50%;
+  color: #a12945;
+  background: #fff1f2;
+}
+.pick-trash:hover { background: #ffe4e6; border-color: #fda4af; }
+.pick-delete-dialog {
+  margin: auto;
+  width: min(440px, calc(100% - 32px));
+  padding: clamp(18px, 5vw, 28px);
+  border: 6px solid #cca9ef;
+  border-radius: 26px;
+  color: #4a315d;
+  background: white;
+  box-shadow: 0 16px 48px #3b2a4933;
+  text-align: left;
+}
+.pick-delete-dialog::backdrop { background: #291b3b70; }
+.pick-delete-dialog h3 { font-size: 20px; font-weight: 800; }
+.pick-delete-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 22px;
+}
+.pick-delete-actions button {
+  border-radius: 999px;
+  padding: 10px 16px;
+  background: #f3e8ff;
+  font-size: 14px;
+  font-weight: 800;
+}
+.pick-delete-actions button:last-child { color: white; background: #b33352; }
+.pick-delete-actions button:enabled:hover { filter: brightness(.95); }
+.pick-delete-actions button:disabled { opacity: .6; cursor: default; }
+
 .pick-list .pick-row {
   display: flex;
   width: 100%;
@@ -205,7 +255,7 @@
   background: #edf9ed;
 }
 
-.pick-row > span:first-child { flex: 1; }
+.pick-row > span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .pick-row > span:last-child { font-size: 1.45rem; }
 .pick-row small {
   display: block;

@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { api, cloudPreview } from '../../api';
 import { groupBySubject } from '../../utils/subjectFolders';
+import LibraryRow from './LibraryRow';
 import './ChapterPicker.css';
 
 // The outline includes ungenerated topics. The play API supplies progress and
@@ -178,7 +179,7 @@ function TopicProgress({ topic, child, onQueued }) {
   );
 }
 
-function BookContents({ folder, book, child, path, select }) {
+function BookContents({ folder, book, child, path, select, notify }) {
   const [chapters, setChapters] = useState(null);
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
@@ -226,15 +227,21 @@ function BookContents({ folder, book, child, path, select }) {
       ) : !chapter ? (
         <div className="pick-list" role="group" aria-label="Chapters">
           {chapters.map(ch => (
-            <button className="pick-row" type="button" key={ch.number}
-              onClick={() => select({ subject: folder.key, book: book.id, chapter: ch.number })}>
+            <LibraryRow key={ch.topics[0].id} book={book} chapter={ch}
+              onOpen={() => select({ subject: folder.key, book: book.id, chapter: ch.number })}
+              onDeleted={message => {
+                setChapters(current => current.filter(item => item.number !== ch.number));
+                notify(message);
+                // Cancel any old poll and refresh the remaining lessons' unlock state.
+                setAttempt(value => value + 1);
+              }}>
               <span>
                 <small>Chapter {ch.number} · {ch.topics.length} {ch.topics.length === 1 ? 'topic' : 'topics'}</small>
                 {ch.title || ch.topics[0].name}
               </span>
               <Progress value={ch.progress} label={`Chapter ${ch.number} progress`} />
               <span aria-hidden="true">›</span>
-            </button>
+            </LibraryRow>
           ))}
         </div>
       ) : (
@@ -271,12 +278,27 @@ export default function ChapterPicker() {
   const { state } = useLocation();
   const path = state?.picker || {};
   const [child, setChild] = useState(() => api.getActiveChild());
-  const [folders, setFolders] = useState(null);
+  const [folders, setFolders] = useState(() => {
+    const saved = api.cachedTextbooks();
+    return saved ? groupBySubject(saved) : null;
+  });
+  const [notice, setNotice] = useState('');
   const [error, setError] = useState('');
   const [attempt, setAttempt] = useState(0);
   const folder = folders?.find(item => item.key === path.subject);
   const book = folder?.books.find(item => item.id === path.book);
-  const select = (picker, replace = false) => navigate('/chapters', { state: { picker }, replace });
+  const select = (picker, replace = false) => {
+    setNotice('');
+    navigate('/chapters', { state: { picker }, replace });
+  };
+
+  function removeBook(item, message) {
+    const remaining = folders.flatMap(group => group.books).filter(b => b.id !== item.id);
+    setFolders(groupBySubject(remaining));
+    if (folder.books.length === 1) select({}, true);
+    setNotice(message);
+    setAttempt(value => value + 1);
+  }
 
   useEffect(() => {
     let cancelled = false;
@@ -313,6 +335,7 @@ export default function ChapterPicker() {
       </header>
       <div className="pick-card">
         <h1>Choose a Topic</h1>
+        {notice && <p role="status">{notice}</p>}
         {error ? (
           <p role="alert">{error} <button type="button" onClick={() => { setError(''); setAttempt(attempt + 1); }}>Try again</button></p>
         ) : !folders ? (
@@ -333,17 +356,17 @@ export default function ChapterPicker() {
             <Steps folder={folder} select={select} />
             <div className="pick-list" role="group" aria-label="Textbooks">
               {folder.books.map(item => (
-                <button className="pick-row" type="button" key={item.id}
-                  onClick={() => select({ subject: folder.key, book: item.id })}>
+                <LibraryRow key={item.id} book={item} onDeleted={message => removeBook(item, message)}
+                  onOpen={() => select({ subject: folder.key, book: item.id })}>
                   <span>{item.title}</span>
                   <strong>Grade {item.grade}</strong>
                   <span aria-hidden="true">›</span>
-                </button>
+                </LibraryRow>
               ))}
             </div>
           </>
         ) : (
-          <BookContents key={book.id} folder={folder} book={book} path={path} child={child} select={select} />
+          <BookContents key={book.id} folder={folder} book={book} path={path} child={child} select={select} notify={setNotice} />
         )}
       </div>
     </main>

@@ -22,6 +22,55 @@ function getAuthHeader() {
   return token ? { Authorization: `Bearer ${token}` } : {};
 }
 
+// Keep recent library reads in this tab's memory only. Views can paint the
+// last result immediately while refreshing it, and share an in-flight request.
+const library = new Map();
+const libraryLifetime = 2 * 60 * 1000;
+let libraryToken;
+function currentLibrary() {
+  const token = storage.getItem('dotlink_token');
+  if (token !== libraryToken) {
+    library.clear();
+    libraryToken = token;
+  }
+  return library;
+}
+
+function cachedList(path) {
+  const entry = currentLibrary().get(path);
+  return entry?.expires > Date.now() ? entry.items : undefined;
+}
+
+function readList(path, fallback) {
+  const cache = currentLibrary();
+  const owner = libraryToken;
+  let entry = cache.get(path);
+  if (entry?.pending) return entry.pending;
+  entry = entry || {};
+  cache.set(path, entry);
+  entry.pending = request(path, { headers: getAuthHeader() }).then(async res => {
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      if (cache.get(path) === entry) {
+        if ([401, 403].includes(res.status)) cache.clear();
+        if (res.status === 404) cache.delete(path);
+      }
+      throw Object.assign(new Error(formatErrorMessage(err, fallback)), { status: res.status });
+    }
+    const items = await res.json();
+    if (storage.getItem('dotlink_token') !== owner) {
+      throw Object.assign(new Error('Your login has changed. Please reload.'), { status: 401 });
+    }
+    // Clearing a key detaches its pending response from future reads.
+    entry.items = items;
+    entry.expires = Date.now() + libraryLifetime;
+    return items;
+  }).finally(() => { entry.pending = null; });
+  return entry.pending;
+}
+
+const topicsPath = id => `/textbooks/${encodeURIComponent(id)}/topics`;
+
 export function formatErrorMessage(err, fallback = 'Operation failed') {
   if (!err) return fallback;
   if (typeof err.detail === 'string') return err.detail;
@@ -77,6 +126,8 @@ export const api = {
   },
 
   logout() {
+    library.clear();
+    libraryToken = undefined;
     storage.removeItem('dotlink_token');
     storage.removeItem('dotlink_user');
     storage.removeItem('dotlink_active_child');
@@ -149,7 +200,10 @@ export const api = {
       const err = await res.json().catch(() => ({}));
       throw new Error(formatErrorMessage(err, 'Failed to upload and chunk textbook'));
     }
-    return res.json();
+    const data = await res.json();
+    library.delete('/textbooks');
+    library.delete(topicsPath(data.textbook_id));
+    return data;
   },
 
   async fetchAndChunk(formData) {
@@ -162,18 +216,15 @@ export const api = {
       const err = await res.json().catch(() => ({}));
       throw new Error(formatErrorMessage(err, 'Failed to fetch and chunk NCERT chapter'));
     }
+    library.clear();
     return res.json();
   },
 
-  async getTextbooks() {
-    const res = await request(`/textbooks`, {
-      headers: { ...getAuthHeader() }
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(formatErrorMessage(err, 'Failed to fetch textbooks'));
-    }
-    return res.json();
+  cachedTextbooks: () => cachedList('/textbooks'),
+  cachedTopics: id => cachedList(topicsPath(id)),
+
+  getTextbooks() {
+    return readList('/textbooks', 'Failed to fetch textbooks');
   },
 
   async deleteTextbook(textbookId) {
@@ -184,6 +235,12 @@ export const api = {
       const err = await res.json().catch(() => ({}));
       throw new Error(formatErrorMessage(err, 'Could not delete the textbook. Please try again.'));
     }
+    const books = cachedList('/textbooks');
+    library.delete(topicsPath(textbookId));
+    library.delete('/textbooks');
+    if (books) library.set('/textbooks', {
+      items: books.filter(b => b.id !== textbookId), expires: Date.now() + libraryLifetime
+    });
     return res.json();
   },
 
@@ -196,18 +253,13 @@ export const api = {
       const err = await res.json().catch(() => ({}));
       throw new Error(formatErrorMessage(err, 'Could not delete the chapter. Please try again.'));
     }
+    library.delete(topicsPath(textbookId));
+    library.delete('/textbooks');
     return res.json();
   },
 
-  async getTopics(textbookId) {
-    const res = await request(`/textbooks/${textbookId}/topics`, {
-      headers: { ...getAuthHeader() }
-    });
-    if (!res.ok) {
-      const err = await res.json().catch(() => ({}));
-      throw new Error(formatErrorMessage(err, 'Failed to fetch topics'));
-    }
-    return res.json();
+  getTopics(textbookId) {
+    return readList(topicsPath(textbookId), 'Failed to fetch topics');
   },
 
   async rebuildTopics(textbookId, currentTopicId) {
@@ -220,6 +272,7 @@ export const api = {
       const err = await res.json().catch(() => ({}));
       throw new Error(formatErrorMessage(err, 'Failed to rebuild topics'));
     }
+    library.delete(topicsPath(textbookId));
     return res.json();
   },
 
