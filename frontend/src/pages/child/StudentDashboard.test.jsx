@@ -25,7 +25,7 @@ it('displays an approved lesson and opens its session', async () => {
     <Route path="/play/session/:id" element={<p>Animated lesson opened</p>} />
   </Routes></MemoryRouter>);
   expect(await screen.findByRole('heading', { name: /Curved Arches/ })).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: /Start Animated Lesson/ }));
+  fireEvent.click(screen.getByRole('button', { name: /Start lesson/ }));
   expect(await screen.findByText('Animated lesson opened')).toBeInTheDocument();
   expect(api.startOrResumeSession).toHaveBeenCalledWith(child.id, topic.id);
 });
@@ -94,7 +94,7 @@ it('plays a scene, retries an unavailable quiz and exits to Study Space', async 
   try {
     window.history.replaceState({}, '', '/play');
     render(<App />);
-    fireEvent.click(await screen.findByRole('button', { name: /Start Animated Lesson/ }));
+    fireEvent.click(await screen.findByRole('button', { name: /Start lesson/ }));
     const finish = await screen.findByRole('button', { name: /Finish Lesson/ }, { timeout: 6000 });
     expect(screen.queryByText(/Child Play Mode|Curriculum/)).toBeNull();
     expect(screen.getByText(/Voice unavailable/)).toBeDisabled();
@@ -114,7 +114,7 @@ it('shows a generated lesson and allows child to start playing immediately witho
   ] });
   render(<MemoryRouter><StudentDashboard /></MemoryRouter>);
   expect(await screen.findByRole('heading', { name: /Curved Arches/ })).toBeInTheDocument();
-  expect(screen.getByRole('button', { name: /Start Animated Lesson/ })).toBeEnabled();
+  expect(screen.getByRole('button', { name: /Start lesson/ })).toBeEnabled();
   expect(screen.queryByText('Waiting for parent approval')).not.toBeInTheDocument();
   expect(screen.queryByText('No Approved Lessons Available Yet')).not.toBeInTheDocument();
 });

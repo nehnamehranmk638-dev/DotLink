@@ -9,6 +9,7 @@ from app.deps import (authenticated_parent_id, get_current_parent, require_paren
 from app.postgres import PostgresDatabase
 from app.models.schemas import SessionStartResumeRequest, QuizSubmitRequest, QuizSubmitResponse
 from app.services.mastery_gate import evaluate_mastery_submission
+from app.agents.activity_planner import review_tasks, upgrade_legacy
 
 router = APIRouter(tags=["play"])
 
@@ -197,7 +198,8 @@ async def start_or_resume_session(
         await verify_child_ownership(req.child_id, parent["id"], db)
 
         cursor = await db.execute("""
-            SELECT t.subject_tag, lb.topic_id, lb.scenes_json, lb.revision_bullets_json, lb.mini_game_config
+            SELECT t.subject_tag, t.name, t.textbook_id, t.start_page, t.end_page, tb.grade,
+                   lb.topic_id, lb.scenes_json, lb.revision_bullets_json, lb.mini_game_config
             FROM topics t
             JOIN textbooks tb ON t.textbook_id = tb.id
             LEFT JOIN lesson_bundles lb ON lb.topic_id = t.id
@@ -210,6 +212,7 @@ async def start_or_resume_session(
             raise HTTPException(404, "Lesson bundle not found for this topic.")
 
         scenes = json.loads(bundle_row["scenes_json"])
+        await upgrade_legacy(db, bundle_row, scenes)
         all_bullets = json.loads(bundle_row["revision_bullets_json"])
         mini_game = json.loads(bundle_row["mini_game_config"])
 
@@ -262,6 +265,7 @@ async def start_or_resume_session(
             "child_id": req.child_id,
             "topic_id": req.topic_id,
             "subject_tag": bundle_row["subject_tag"],
+            "topic_name": bundle_row["name"],
             "status": "active",
             "is_resume": is_resume,
             "last_scene_index": last_idx,
@@ -285,10 +289,12 @@ async def get_session_details(id: str, parent: dict = Depends(get_current_parent
     db = await get_db()
     try:
         cursor = await db.execute("""
-            SELECT s.*, c.parent_id, c.name as child_name, c.mascot_name, t.subject_tag
+            SELECT s.*, c.parent_id, c.name as child_name, c.mascot_name, t.subject_tag,
+                   t.name, t.textbook_id, t.start_page, t.end_page, tb.grade
             FROM sessions s
             JOIN children c ON s.child_id = c.id
             JOIN topics t ON t.id = s.topic_id
+            JOIN textbooks tb ON tb.id = t.textbook_id
             WHERE s.id = ?
         """, (id,))
         session = await cursor.fetchone()
@@ -298,6 +304,7 @@ async def get_session_details(id: str, parent: dict = Depends(get_current_parent
         cursor = await db.execute("SELECT * FROM lesson_bundles WHERE topic_id = ?", (session["topic_id"],))
         bundle = await cursor.fetchone()
         scenes = json.loads(bundle["scenes_json"]) if bundle else []
+        await upgrade_legacy(db, session, scenes)
         bullets = json.loads(bundle["revision_bullets_json"]) if bundle else []
         mini_game = json.loads(bundle["mini_game_config"]) if bundle else {}
 
@@ -331,6 +338,7 @@ async def get_session_details(id: str, parent: dict = Depends(get_current_parent
             "child_id": session["child_id"],
             "topic_id": session["topic_id"],
             "subject_tag": session["subject_tag"],
+            "topic_name": session["name"],
             "status": session["status"],
             "is_resume": is_resume,
             "last_scene_index": session["last_scene_index"],
@@ -399,9 +407,12 @@ async def submit_quiz(
     db = await get_db()
     try:
         cursor = await db.execute("""
-            SELECT s.*, c.parent_id, c.id as child_id, c.total_stars
+            SELECT s.*, c.parent_id, c.id as child_id, c.total_stars,
+                   t.name, t.textbook_id, t.start_page, t.end_page, tb.grade
             FROM sessions s
             JOIN children c ON s.child_id = c.id
+            JOIN topics t ON t.id = s.topic_id
+            JOIN textbooks tb ON tb.id = t.textbook_id
             WHERE s.id = ?
         """, (id,))
         session = await cursor.fetchone()
@@ -428,7 +439,7 @@ async def submit_quiz(
             }
 
         # Load revision bullets
-        cursor = await db.execute("SELECT revision_bullets_json FROM lesson_bundles WHERE topic_id = ?", (session["topic_id"],))
+        cursor = await db.execute("SELECT revision_bullets_json, scenes_json FROM lesson_bundles WHERE topic_id = ?", (session["topic_id"],))
         b_row = await cursor.fetchone()
         all_bullets = json.loads(b_row["revision_bullets_json"]) if b_row else []
 
@@ -438,6 +449,11 @@ async def submit_quiz(
             questions_map=questions_map,
             all_revision_bullets=all_bullets
         )
+
+        if b_row and eval_result["full_revision_module"]:
+            scenes = json.loads(b_row["scenes_json"])
+            await upgrade_legacy(db, session, scenes)
+            eval_result["full_revision_module"]["practice"] = review_tasks(scenes, eval_result["corrections"])
 
         # Record quiz submission
         sub_id = str(uuid.uuid4())

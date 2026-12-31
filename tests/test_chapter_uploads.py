@@ -102,6 +102,9 @@ async def test_study_session_reuses_matching_details_and_analytics_reads(family)
     bundle = started.pop("lesson_bundle")
     assert details == {**started, **bundle}
     assert details["highlighted_words"][0]["word"] == "rain"
+    assert details["scenes"][0]["activity"]["origin"] == "source"
+    stored = await (await db.execute("SELECT scenes_json FROM lesson_bundles WHERE topic_id=?", (topic,))).fetchone()
+    assert "activity" not in stored["scenes_json"]
     statements = []
     await db.set_trace_callback(statements.append)
     analytics = await calculate_parent_analytics(learner, db)

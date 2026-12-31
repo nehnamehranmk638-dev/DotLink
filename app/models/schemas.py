@@ -151,6 +151,8 @@ class SubmitTopicChunksPayload(BaseModel):
 
 # Agent 2 Payloads
 class AnimatedScene(BaseModel):
+    # Model proposals are checked against the actual pages before persistence.
+    activity: Optional[Dict[str, Any]] = None
     scene_num: int = Field(..., ge=1)
     title: str = Field(..., min_length=2)
     visual_description: str = Field(..., min_length=5)

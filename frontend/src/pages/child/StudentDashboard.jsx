@@ -9,7 +9,7 @@ function Lesson({ topic, busy, onStart, colour }) {
   const preparing = topic.status === 'generating';
   const resume = topic.has_active_session && !topic.is_mastered;
   const progress = topic.is_mastered ? 100 : topic.study_progress || 0;
-  const action = topic.is_mastered ? 'Play again' : resume ? 'Resume lesson' : 'Start Animated Lesson';
+  const action = topic.is_mastered ? 'Play again' : resume ? 'Resume lesson' : 'Start lesson';
   const chapter = topic.chapter_title || topic.chapter_name;
   return (
     <article className="study-lesson" data-colour={colour}>

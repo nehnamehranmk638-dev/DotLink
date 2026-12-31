@@ -17,6 +17,7 @@ from app.agents.loop import run_agent_loop, log_agent_step
 from app.agents.tools import check_reading_level, count_words
 from app.agents.validators import validate_question_with_retry_and_flag, validate_topic_questions, validate_lesson_content
 from app.agents.topic_source import get_topic_pages
+from app.agents.activity_planner import ACTIVITY_SCHEMA, INSTRUCTIONS, plan_activities
 from app.agents.source_content import source_questions, source_scenes
 
 AGENT_2_TOOLS = [
@@ -53,88 +54,19 @@ AGENT_2_TOOLS = [
         "type": "function",
         "function": {
             "name": "submit_lesson_and_revision",
-            "description": "Submits the complete animated lesson script, highlighted active-listening words, in-video pop-up questions, revision bullets, and mini-game config.",
-            "parameters": {
-                "type": "object",
-                "properties": {
-                    "scenes": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "scene_num": {"type": "integer"},
-                                "title": {"type": "string"},
-                                "visual_description": {"type": "string"},
-                                "narration_text": {"type": "string"}
-                            },
-                            "required": ["scene_num", "title", "visual_description", "narration_text"]
-                        }
-                    },
-                    "highlighted_words": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "word": {"type": "string"},
-                                "key_point": {"type": "string"},
-                                "scene_num": {"type": "integer"}
-                            },
-                            "required": ["word", "key_point", "scene_num"]
-                        }
-                    },
-                    "in_video_questions": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "scene_num": {"type": "integer"},
-                                "question_text": {"type": "string"},
-                                "options": {"type": "array", "items": {"type": "string"}},
-                                "correct_answer": {"type": "string"},
-                                "hint_text": {"type": "string"},
-                                "explanation_text": {"type": "string"},
-                                "source_page": {"type": "integer"}
-                            },
-                            "required": ["scene_num", "question_text", "options", "correct_answer", "hint_text", "explanation_text", "source_page"]
-                        }
-                    },
-                    "revision_bullets": {
-                        "type": "array",
-                        "items": {
-                            "type": "object",
-                            "properties": {
-                                "bullet_num": {"type": "integer"},
-                                "scene_num": {"type": "integer"},
-                                "text": {"type": "string"}
-                            },
-                            "required": ["bullet_num", "scene_num", "text"]
-                        }
-                    },
-                    "mini_game_config": {
-                        "type": "object",
-                        "properties": {
-                            "pairs": {
-                                "type": "array",
-                                "items": {
-                                    "type": "object",
-                                    "properties": {
-                                        "left": {"type": "string"},
-                                        "right": {"type": "string"}
-                                    },
-                                    "required": ["left", "right"]
-                                }
-                            }
-                        },
-                        "required": ["pairs"]
-                    }
-                },
-                "required": ["scenes", "highlighted_words", "in_video_questions", "revision_bullets", "mini_game_config"]
-            }
+            "description": "Submit the complete interactive lesson, activities, checks, revision and matching game.",
+            "parameters": SubmitLessonAndRevisionPayload.model_json_schema(),
         }
     }
 ]
 
-AGENT_2_TOOLS[-1]["function"]["parameters"] = SubmitLessonAndRevisionPayload.model_json_schema()
+# Require a structured task when prompting the model. Old responses and partial
+# drafts can still be read and repaired one scene at a time by plan_activities.
+_scene_schema = AGENT_2_TOOLS[-1]["function"]["parameters"]["$defs"]["AnimatedScene"]
+_scene_schema["properties"]["activity"] = ACTIVITY_SCHEMA
+_scene_schema["required"].extend(["activity", "source_page", "narration_variants", "interaction_beat"])
+
+
 
 def build_deterministic_lesson(
     topic_name: str,
@@ -157,35 +89,24 @@ def build_deterministic_lesson(
         max(settings.MIN_QUESTIONS_PER_TOPIC, round(word_count / settings.WORDS_PER_QUESTION))
     )
 
-    scene_titles = [
-        f"Welcome to {topic_name}",
-        "Core Patterns and Rules",
-        "Step-by-Step Exploration",
-        "Worked Example and Practice",
-        "Real-World Connections",
-        "Common Traps and Solutions",
-        "Application Challenge",
-        "Mastery Summary"
-    ]
-
     scene_sources = source_scenes(pages_map or {}, num_scenes)
     scenes = []
     for s_idx in range(num_scenes):
         s_num = s_idx + 1
-        stitle = scene_titles[s_idx] if s_idx < len(scene_titles) else f"{topic_name}: Part {s_num}"
+        stitle = f"{topic_name} · {s_num}"
         source_page, source_text = scene_sources[s_idx]
-        std_narration = f"Come explore {topic_name} with me! {source_text} Let’s pause and explain this idea together."
+        std_narration = source_text if len(source_text) >= 10 else f"{topic_name} · From the book · {source_text}"
         scenes.append(AnimatedScene(
             scene_num=s_num, source_page=source_page,
             title=stitle,
-            visual_description=f"Playful animation featuring Sparky demonstrating {stitle} with diagrams and floating highlight points.",
+            visual_description=f"Interactive practice using page {source_page}.",
             narration_text=std_narration,
             narration_variants={
                 "standard": std_narration,
                 "simplified": f"Let’s take this one idea at a time. {source_text}",
                 "short": " ".join(source_text.split()[:50])
             },
-            interaction_beat="Tap the pulsing highlighted concept on screen to see its step-by-step rule."
+            interaction_beat="Try the task, then check your thinking against the book."
         ))
 
     words = [HighlightedWord(word=next((w.strip(".,:;!?") for w in text.split() if len(w) >= 5), "Explore"),
@@ -253,11 +174,11 @@ async def run_lesson_and_revision_agent(
     expected_scenes_count = max(4, round(word_count / ((settings.WORDS_PER_SCENE_MIN + settings.WORDS_PER_SCENE_MAX) / 2)))
 
     system_prompt = (
-        f"You are Agent 2 (Lesson & Revision Script Agent). You create interactive, child-safe animated lesson scripts "
-        f"for Grade {grade} students based strictly on the NCERT textbook source pages.\n"
+        f"Design hands-on, child-safe lessons for Grade {grade}, subject {topic['subject_tag']}, "
+        f"based strictly on the supplied textbook pages. {INSTRUCTIONS}\n"
         f"Topic: {topic['name']} (Pages {topic['start_page']} to {topic['end_page']}, ~{word_count} words).\n"
         f"Requirements:\n"
-        f"1. {expected_scenes_count} animated scenes (roughly 1 scene per 150-250 words) with visual_description and narration_text.\n"
+        f"1. {expected_scenes_count} interactive scenes numbered from 1 with distinct objectives and activities.\n"
         f"2. Highlighted active-listening words per scene (word, key_point, scene_num).\n"
         f"3. {expected_q_count} pop-up in-video questions (3-4 options, exactly ONE correct answer, distractors from topic terms, source_page, evidence_quote).\n"
         f"4. Revision bullets linked to scenes. Every scene needs source_page, an interaction_beat and narration_variants (standard, simplified, short).\n"
@@ -306,6 +227,9 @@ async def run_lesson_and_revision_agent(
     for bullet in lesson_data.revision_bullets:
         bullet.source_page = next((s.source_page for s in lesson_data.scenes if s.scene_num == bullet.scene_num), topic["start_page"])
     scenes_json = [{**s.model_dump(), "highlighted_words": [word.model_dump() for word in lesson_data.highlighted_words if word.scene_num == s.scene_num]} for s in lesson_data.scenes]
+    plan_activities(scenes_json, pages_map, grade, topic["name"])
+    for scene, planned in zip(lesson_data.scenes, scenes_json):
+        scene.activity = planned.get("activity")
     bullets_json = [b.model_dump() for b in lesson_data.revision_bullets]
     mini_game_json = lesson_data.mini_game_config.model_dump()
 

@@ -1,21 +1,45 @@
-import React, { useState, useEffect, useEffectEvent, useRef } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { api } from '../../api';
-import AnimatedStage from './AnimatedStage';
+import ActivityBoard from './ActivityBoard';
+import { playable } from './activities';
 import { sound } from '../../utils/soundEffects';
 import { useRemediationFlow } from '../../remediation';
 import StudentInactivity from '../../components/StudentInactivity';
 
+function loadJourney(id) {
+  try {
+    const saved = JSON.parse(sessionStorage.getItem('lesson-steps:' + id));
+    if (saved && typeof saved === 'object') return saved;
+  } catch { /* Optional, tab-local progress. */ }
+  return {};
+}
+
 export default function AnimatedLessonPlayer() {
   const { sessionId } = useParams();
+  return <Lesson key={sessionId} sessionId={sessionId} />;
+}
+
+function Lesson({ sessionId }) {
   const navigate = useNavigate();
+  const [steps, setSteps] = useState(() => loadJourney(sessionId));
+  useEffect(() => {
+    try { sessionStorage.setItem('lesson-steps:' + sessionId, JSON.stringify(steps)); }
+    catch { /* Server scene progress still works with storage disabled. */ }
+  }, [steps, sessionId]);
 
   // Session & Bundle State
   const [session, setSession] = useState(null);
   const [sessionError, setSessionError] = useState('');
-  const [activeChild] = useState(() => api.getActiveChild());
   const [scenes, setScenes] = useState([]);
   const [currentSceneIdx, setCurrentSceneIdx] = useState(0);
+  const activityPanel = useRef(null);
+  useEffect(() => {
+    const panel = activityPanel.current;
+    if (panel && panel.getBoundingClientRect().top < 0) {
+      panel.scrollIntoView?.({ block: 'start' });
+    }
+  }, [currentSceneIdx]);
   const [highlightedWords, setHighlightedWords] = useState([]);
   const [revisionBullets, setRevisionBullets] = useState([]);
   const [unlockedBullets, setUnlockedBullets] = useState([]);
@@ -27,7 +51,8 @@ export default function AnimatedLessonPlayer() {
 
   // Audio / SpeechSynthesis State & Word-by-Word Karaoke Tracking
   const [isSpeaking, setIsSpeaking] = useState(false);
-  const [speechSupported, setSpeechSupported] = useState(true);
+  const [speechSupported, setSpeechSupported] = useState(() => Boolean(window.speechSynthesis && window.SpeechSynthesisUtterance));
+  const [voicePaused, setVoicePaused] = useState(false);
   const [speechRate, setSpeechRate] = useState(0.95);
   const [currentSpokenWordIdx, setCurrentSpokenWordIdx] = useState(-1);
   const [isMuted, setIsMuted] = useState(sound.muted);
@@ -106,6 +131,7 @@ export default function AnimatedLessonPlayer() {
       let currentIdx = 0;
       const intervalMs = Math.max(160, Math.round(290 / activeRate));
       fallbackIntervalRef.current = setInterval(() => {
+        if (window.speechSynthesis.paused) return;
         currentIdx++;
         if (currentIdx < words.length) {
           setCurrentSpokenWordIdx(currentIdx);
@@ -130,6 +156,7 @@ export default function AnimatedLessonPlayer() {
     };
 
     utterance.onend = () => {
+      setVoicePaused(false);
       setIsSpeaking(false);
       setCurrentSpokenWordIdx(-1);
       if (fallbackIntervalRef.current) {
@@ -139,6 +166,7 @@ export default function AnimatedLessonPlayer() {
     };
 
     utterance.onerror = () => {
+      setVoicePaused(false);
       setIsSpeaking(false);
       setCurrentSpokenWordIdx(-1);
       if (fallbackIntervalRef.current) {
@@ -150,8 +178,6 @@ export default function AnimatedLessonPlayer() {
     window.speechSynthesis.speak(utterance);
   };
 
-  const narrateFirstScene = useEffectEvent(text => speakScene(text));
-
   useEffect(() => {
     let cancelled = false;
     api.getSessionDetails(sessionId).then(data => {
@@ -162,11 +188,16 @@ export default function AnimatedLessonPlayer() {
       setRevisionBullets(data.revision_bullets || []);
       setUnlockedBullets(data.unlocked_bullets || []);
       setHighlightedWords(data.highlighted_words || []);
-      setInVideoQuestions(data.in_video_questions || []);
+      const distinct = new Set();
+      setInVideoQuestions((data.in_video_questions || []).filter(q => {
+        const text = q.question_text?.trim().toLowerCase();
+        if (!text || distinct.has(text) || !Array.isArray(q.options) || q.options.length < 2) return false;
+        distinct.add(text);
+        return true;
+      }));
       const resume = Boolean(data.is_resume && (data.unlocked_bullets?.length || data.last_scene_index > 0));
       setShowResumeModal(resume);
       setCurrentSceneIdx(resume ? Math.min(data.last_scene_index || 0, data.scenes.length - 1) : 0);
-      if (!resume) narrateFirstScene(data.scenes[0].narration_text);
     }).catch(err => {
       if (!cancelled) setSessionError(err.message || 'Could not load this lesson. Please try again.');
     });
@@ -178,6 +209,7 @@ export default function AnimatedLessonPlayer() {
   }, [sessionId, sessionAttempt]);
 
   const handleStopSpeaking = () => {
+    setVoicePaused(false);
     if (window.speechSynthesis) {
       window.speechSynthesis.cancel();
     }
@@ -191,16 +223,18 @@ export default function AnimatedLessonPlayer() {
 
   const handleReplayNarration = () => {
     sound.playPop();
-    const scene = scenes[currentSceneIdx];
-    if (scene) speakScene(scene.narration_text);
+    if (voicePaused) {
+      window.speechSynthesis.resume();
+      setVoicePaused(false);
+    } else speakScene(spokenText);
   };
 
   const handleRateChange = (newRate) => {
     setSpeechRate(newRate);
     sound.playPop();
     if (isSpeaking) {
-      const scene = scenes[currentSceneIdx];
-      if (scene) speakScene(scene.narration_text, newRate);
+      setVoicePaused(false);
+      speakScene(spokenText, newRate);
     }
   };
 
@@ -257,7 +291,7 @@ export default function AnimatedLessonPlayer() {
       const res = await api.adaptiveInteract({ session_id: sessionId, interaction_type: 'answer_submit',
         question_id: activeQuestion.id, selected_answer: ans, attempt_number: attemptNumber,
         time_taken: Math.min(300, Math.max(.1, responseClock.current)) });
-      if (res.lesson_variant) setScenes(previous => previous.map(scene => ({ ...scene, narration_text: scene.narration_variants?.[res.lesson_variant] || scene.narration_text })));
+      if (!res.is_correct || res.lesson_variant === 'simplified') record({ needsHelp: true });
       if (flow.triggerRemediation(res, () => {
         practiceResponse.current = res; setSelectedAnswer(null); setHintText(null); setEvaluationFeedback('practice'); responseClock.current = 0;
       }, { sessionId, quizSet: 'quiz_a', questionId: activeQuestion.id })) { setEvaluationFeedback('remediation'); return; }
@@ -277,12 +311,12 @@ export default function AnimatedLessonPlayer() {
   const goToNextScene = async () => {
     handleStopSpeaking();
     sound.playChime();
-    const questionForScene = inVideoQuestions.find(q => q.scene_num === currentSceneIdx + 1 && !completedQuestions.current.has(q.id));
+    const questionForScene = inVideoQuestions.find(q =>
+      q.scene_num === (currentScene.scene_num || currentSceneIdx + 1) && !completedQuestions.current.has(q.id));
     if (questionForScene) { triggerQuestionModal(questionForScene); return; }
     const nextIdx = currentSceneIdx + 1;
     if (nextIdx < scenes.length) {
       setCurrentSceneIdx(nextIdx);
-      speakScene(scenes[nextIdx]?.narration_text);
       // Save position to server
       await api.updateSessionScene(sessionId, nextIdx).catch(() => {});
     } else {
@@ -300,6 +334,17 @@ export default function AnimatedLessonPlayer() {
   };
 
   const currentScene = scenes[currentSceneIdx];
+  const task = playable(currentScene?.activity) ? currentScene.activity : null;
+  const step = steps[currentSceneIdx] || {};
+  const previous = steps[currentSceneIdx - 1];
+  const guided = previous?.needsHelp || ['shown', 'helped'].includes(previous?.result);
+  const mode = guided ? 'guided' : previous?.result === 'independent' ? 'stretch' : 'standard';
+  const variant = guided ? 'simplified' : mode === 'stretch' ? 'short' : 'standard';
+  const explanation = currentScene?.narration_variants?.[variant] || currentScene?.narration_text;
+  const spokenText = task ? step.result ? task.why : task.prompt : explanation;
+  function record(change) {
+    setSteps(old => ({ ...old, [currentSceneIdx]: { ...old[currentSceneIdx], ...change } }));
+  }
 
   // Tokenized Karaoke & Clickable Word Replacement
   const renderInteractiveNarration = (text) => {
@@ -314,7 +359,7 @@ export default function AnimatedLessonPlayer() {
 
     return words.map((w, idx) => {
       // Clean word for concept lookup
-      const cleanWord = w.replace(/^[^\w]+|[^\w]+$/g, '').toLowerCase();
+      const cleanWord = w.replace(/^[^\p{L}\p{M}\p{N}]+|[^\p{L}\p{M}\p{N}]+$/gu, '').toLowerCase();
       const hw = highlightLookup.get(cleanWord);
       const isCurrentlySpoken = isSpeaking && idx === currentSpokenWordIdx;
 
@@ -353,7 +398,7 @@ export default function AnimatedLessonPlayer() {
   };
 
   return (
-    <div style={{ maxWidth: '1200px', margin: '0 auto', padding: 'clamp(0px, 4vw - 14px, 24px)', position: 'relative' }}>
+    <div style={{ maxWidth: '920px', margin: '0 auto', position: 'relative' }}>
       {flow.remediationPopup}
       <StudentInactivity paused={flow.isRemediating || showResumeModal || !session}
         onPause={() => { setIdlePaused(true); handleStopSpeaking(); }}
@@ -381,7 +426,7 @@ export default function AnimatedLessonPlayer() {
 
         <div style={{ display: 'flex', flexWrap: 'wrap',  alignItems: 'center', gap: '14px' }}>
           <span style={{ fontSize: '0.95rem', color: 'var(--text-muted)', fontWeight: 600 }}>
-            {scenes.length > 0 && <>Scene {currentSceneIdx + 1} of {scenes.length}</>}
+            {session?.subject_tag}
           </span>
           <button
             className="btn btn-primary"
@@ -409,114 +454,53 @@ export default function AnimatedLessonPlayer() {
           }}>Try opening lesson again</button>
         </div>
       ) : currentScene ? (
-        <div className="glass-panel-elevated" style={{ padding: 'clamp(10px, 3vw, 24px)', minHeight: '520px', display: 'flex', flexDirection: 'column', justifyContent: 'space-between' }}>
-          {/* Dynamic Anime.js Animated Educational Stage */}
-          <AnimatedStage
-            scene={currentScene}
-            sceneIndex={currentSceneIdx}
-            totalScenes={scenes.length}
-            mascotName={session?.mascot_name || activeChild?.mascot_name || 'Luna the Owl'}
-            isSpeaking={isSpeaking}
-            subjectTag={session?.subject_tag || 'Maths'}
-          />
-
-          {/* Interactive Narration & Voice Controls */}
-          <div style={{ background: '#f6f0ff', padding: 'clamp(10px, 3vw, 24px)', borderRadius: 'var(--radius-md)', border: '1px solid rgba(165, 180, 252, 0.2)', marginBottom: '24px', boxShadow: '0 3px 0 #e6d5fa' }}>
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '16px', flexWrap: 'wrap', gap: '12px' }}>
-              <div style={{ display: 'flex', flexWrap: 'wrap',  alignItems: 'center', gap: '8px' }}>
-                <span style={{ fontSize: '0.85rem', fontWeight: 800, color: 'var(--color-secondary)', textTransform: 'uppercase', letterSpacing: '0.05em' }}>
-                  🎙 Companion Voice Narration
-                </span>
-                <span style={{ fontSize: '0.78rem', color: '#4a315d', background: 'rgba(99, 102, 241, 0.2)', padding: '2px 8px', borderRadius: '6px' }}>
-                  Click glowing words to unlock stars! ⭐
-                </span>
-              </div>
-
-              {/* Voice Speed & Playback Controls */}
-              <div style={{ display: 'flex', flexWrap: 'wrap',  alignItems: 'center', gap: '8px' }}>
-                <div style={{ display: 'flex', background: '#fff', borderRadius: '8px', padding: '2px', border: '1px solid var(--border-subtle)' }}>
-                  {[
-                    { label: '0.85x', rate: 0.85 },
-                    { label: '1.0x', rate: 0.95 },
-                    { label: '1.2x', rate: 1.15 }
-                  ].map((spd) => (
-                    <button
-                      key={spd.label}
-                      type="button"
-                      onClick={() => handleRateChange(spd.rate)}
-                      style={{
-                        padding: '4px 10px',
-                        fontSize: '0.75rem',
-                        fontWeight: 700,
-                        background: Math.abs(speechRate - spd.rate) < 0.05 ? 'var(--color-primary)' : 'transparent',
-                        color: Math.abs(speechRate - spd.rate) < 0.05 ? 'white' : 'var(--text-main)',
-                        border: 'none',
-                        borderRadius: '6px',
-                        cursor: 'pointer'
-                      }}
-                    >
-                      {spd.label}
-                    </button>
-                  ))}
-                </div>
-
-                <button
-                  className="btn btn-secondary"
-                  style={{ padding: '6px 14px', fontSize: '0.85rem', fontWeight: 700 }}
-                  onClick={handleReplayNarration}
-                  disabled={!speechSupported}
-                >
-                  {speechSupported ? '🔊 Listen' : 'Voice unavailable'}
-                </button>
-                {isSpeaking && (
-                  <button
-                    className="btn btn-secondary"
-                    style={{ padding: '6px 14px', fontSize: '0.85rem', color: '#91283b', fontWeight: 700 }}
-                    onClick={handleStopSpeaking}
-                  >
-                    ⏹ Pause Voice
-                  </button>
-                )}
-              </div>
-            </div>
-
-            {/* Karaoke Highlighted Narration Text */}
-            <p style={{ fontSize: '1.28rem', lineHeight: '2.1', color: 'var(--text-main)', fontWeight: 500 }}>
-              {renderInteractiveNarration(currentScene.narration_text)}
-            </p>
-          </div>
-
-          {/* Player Navigation Buttons */}
-          <div style={{ display: 'flex', flexWrap: 'wrap', gap: '10px',  justifyContent: 'space-between', alignItems: 'center' }}>
-            <button
-              className="btn btn-secondary"
-              disabled={currentSceneIdx === 0}
-              onClick={() => {
+        <div className="glass-panel-elevated" ref={activityPanel} style={{ padding: 'clamp(12px, 3vw, 26px)' }}>
+          {task ? <>
+            <ActivityBoard key={currentSceneIdx} task={task} mode={mode}
+              title={session.topic_name || currentScene.title} index={currentSceneIdx} total={scenes.length}
+              result={step.result}
+              onHelp={() => record({ needsHelp: true })}
+              onComplete={result => {
                 handleStopSpeaking();
-                sound.playPop();
-                sound.playChime();
-                setCurrentSceneIdx(currentSceneIdx - 1);
-                speakScene(scenes[currentSceneIdx - 1]?.narration_text);
-              }}
-            >
-              ← Previous Scene
+                record({ result });
+                sound.playSuccess();
+              }} />
+            {explanation && <details className="lab-reading" key={'reading-' + currentSceneIdx}
+              onToggle={event => { if (event.currentTarget.open && !step.result) record({ needsHelp: true }); }}>
+              <summary>Explain this idea</summary>
+              <p dir="auto">{renderInteractiveNarration(explanation)}</p>
+            </details>}
+          </> : <section className="lab-reading">
+            <h2>{currentScene.title}</h2>
+            <p dir="auto">{renderInteractiveNarration(explanation)}</p>
+          </section>}
+          <div className="lab-foot">
+            <button className="btn btn-secondary" disabled={currentSceneIdx === 0}
+              onClick={() => { handleStopSpeaking(); setCurrentSceneIdx(currentSceneIdx - 1); }}>
+              ← Back
             </button>
-
-            <button
-              className="btn btn-primary btn-lg"
-              style={{ padding: '14px 32px', fontSize: '1.1rem', fontWeight: 800 }}
-              onClick={() => {
-                sound.playPop();
-                goToNextScene();
-              }}
-            >
-              {currentSceneIdx + 1 === scenes.length ? 'Finish Lesson & Take Quiz 🚀' : 'Next Scene →'}
+            <div className="lab-voice">
+              {speechSupported && <select aria-label="Voice speed" value={speechRate}
+                onChange={e => handleRateChange(Number(e.target.value))}>
+                <option value="0.8">0.8×</option><option value="0.95">1×</option><option value="1.2">1.2×</option>
+              </select>}
+              {isSpeaking && !voicePaused
+                ? <button className="btn btn-secondary" onClick={() => {
+                  window.speechSynthesis.pause(); setVoicePaused(true);
+                }}>Pause voice</button>
+                : <button className="btn btn-secondary" onClick={handleReplayNarration} disabled={!speechSupported}>
+                  {!speechSupported ? 'Voice unavailable' : voicePaused ? 'Resume voice' : '🔊 Listen'}
+                </button>}
+              {isSpeaking && <button className="btn btn-secondary" onClick={handleStopSpeaking}>Stop</button>}
+            </div>
+            <button className="btn btn-primary" disabled={Boolean(task && !step.result)} onClick={goToNextScene}>
+              {currentSceneIdx + 1 === scenes.length ? 'Finish Lesson & Take Quiz →' : 'Continue →'}
             </button>
           </div>
         </div>
       ) : (
         <div className="glass-panel" style={{ padding: '40px', textAlign: 'center' }}>
-          <p>Loading animated lesson scenes...</p>
+          <p role="status">Getting your lesson ready…</p>
         </div>
       )}
 
@@ -527,7 +511,7 @@ export default function AnimatedLessonPlayer() {
             <div style={{ fontSize: '3rem', marginBottom: '12px' }}>🌟</div>
             <h2 style={{ fontSize: '1.8rem', marginBottom: '8px' }}>Welcome Back, Explorer!</h2>
             <p style={{ color: 'var(--text-muted)', marginBottom: '24px' }}>
-              Before we continue at <strong>Scene {currentSceneIdx + 1}</strong>, refresh your memory with what you unlocked so far:
+              Before we continue at <strong>Step {currentSceneIdx + 1}</strong>, look back at what you unlocked.
             </p>
 
             <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', marginBottom: '28px', textAlign: 'left', maxHeight: '40vh', overflowY: 'auto' }}>
@@ -548,10 +532,9 @@ export default function AnimatedLessonPlayer() {
               style={{ width: '100%' }}
               onClick={() => {
                 setShowResumeModal(false);
-                speakScene(scenes[currentSceneIdx]?.narration_text);
               }}
             >
-              Ready! Continue Lesson at Scene {currentSceneIdx + 1} →
+              Continue at step {currentSceneIdx + 1} →
             </button>
           </div>
         </div>

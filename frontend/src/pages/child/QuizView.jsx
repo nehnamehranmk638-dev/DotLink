@@ -3,6 +3,21 @@ import { useParams, useNavigate } from 'react-router-dom';
 import { api } from '../../api';
 import { useRemediationFlow } from '../../remediation';
 import StudentInactivity from '../../components/StudentInactivity';
+import ActivityBoard from './ActivityBoard';
+import { playable } from './activities';
+
+function ReviewPractice({ tasks }) {
+  const [index, setIndex] = useState(0);
+  const [result, setResult] = useState('');
+  if (!tasks.length) return null;
+  return <section aria-label="Review practice">
+    <ActivityBoard key={index} title="Practise a missed idea" task={tasks[index]}
+      index={index} total={tasks.length} mode="guided" result={result} onHelp={() => {}}
+      onComplete={setResult} />
+    {result && index + 1 < tasks.length && <button className="btn btn-secondary"
+      onClick={() => { setResult(''); setIndex(index + 1); }}>Next practice →</button>}
+  </section>;
+}
 
 export default function QuizView() {
   const { sessionId } = useParams();
@@ -183,8 +198,9 @@ export default function QuizView() {
           {!passed && quizResult.launch_quiz_b && quizResult.full_revision_module && (
             <div style={{ textAlign: 'left', marginTop: '24px', marginBottom: '36px', background: '#f6f0ff', padding: '24px', borderRadius: 'var(--radius-md)', border: '1px solid rgba(245, 158, 11, 0.4)' }}>
               <h2 style={{ fontSize: '1.3rem', color: '#905500', marginBottom: '12px' }}>
-                Full Revision Module
+                Practise before your next try
               </h2>
+              <ReviewPractice tasks={(quizResult.full_revision_module.practice || []).filter(playable)} />
               <p style={{ fontSize: '0.9rem', color: 'var(--text-muted)', marginBottom: '16px' }}>
                 Study these key takeaways before taking your Retest Quiz (Set B — 10 new questions):
               </p>

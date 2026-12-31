@@ -110,6 +110,41 @@ async def test_original_approved_topic_visible_while_neighbours_are_unfinished()
 
 
 @pytest.mark.asyncio
+async def test_model_activity_persists_and_reaches_player_without_another_call(monkeypatch):
+    from app.agents import lesson_revision_agent as agent
+
+    quote = "A seed sprouts after absorbing water."
+    text = "Chapter 1: Plant growth\n" + quote + " Roots grow down into the soil. Leaves use sunlight."
+    db, parent, child, book = await seed([{"page_number": 1, "text": text}], "Plant growth")
+    try:
+        topic = str(uuid.uuid4())
+        await db.execute("""INSERT INTO topics
+            (id,textbook_id,chapter_name,name,subject_tag,start_page,end_page)
+            VALUES (?,?,'Plants','Plant growth','Science',1,1)""", (topic, book))
+        await db.commit()
+        payload = build_deterministic_lesson("Plant growth", "Science", 1, 1, len(text.split()), {1: text})
+        payload.scenes[0].activity = dict(kind="predict", prompt="What follows after the seed absorbs water?",
+            why="The seed sprouts after taking in water.", hint="Think of the earliest stage of growth.",
+            items=[dict(text=answer, page=1, quote=quote, link="") for answer in ["Sprouting", "Flowering"]])
+        agent_call = AsyncMock(return_value=payload)
+        monkeypatch.setattr(agent, "run_agent_loop", agent_call)
+        monkeypatch.setattr(settings, "GROQ_API_KEY", "mock")
+        await run_lesson_and_revision_agent(topic, str(uuid.uuid4()), db)
+        headers = {"Authorization": "Bearer " + create_access_token({"sub": parent})}
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test", headers=headers) as client:
+            result = await client.post("/sessions/start-or-resume", json={"child_id": child, "topic_id": topic})
+            assert result.status_code == 200, result.text
+            start = result.json()
+            details = (await client.get(f"/sessions/{start['session_id']}/details")).json()
+        assert details["scenes"] == start["lesson_bundle"]["scenes"]
+        assert details["scenes"][0]["activity"]["origin"] == "model"
+        assert details["scenes"][1]["activity"]["origin"] == "source"
+        assert agent_call.await_count == 1
+    finally:
+        await db.close()
+
+
+@pytest.mark.asyncio
 async def test_generated_lesson_immediately_playable_without_approval():
     from app.agents.quiz_agent import run_quiz_agent
     from app.deps import get_current_parent
