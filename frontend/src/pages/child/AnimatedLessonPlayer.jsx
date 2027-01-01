@@ -459,7 +459,8 @@ function Lesson({ sessionId }) {
           {task ? <>
             <ActivityBoard key={currentSceneIdx} task={task} mode={mode}
               title={session.topic_name || currentScene.title} index={currentSceneIdx} total={scenes.length}
-              result={step.result}
+              result={step.result} sessionId={sessionId} usedHelp={step.needsHelp}
+              recent={[3, 2, 1].map(offset => steps[currentSceneIdx - offset]?.result).filter(Boolean)}
               onDemo={open => { if (open) handleStopSpeaking(); setWatching(open); }}
               onHelp={() => record({ needsHelp: true })}
               onComplete={result => {

@@ -169,15 +169,15 @@ function Clues({ task, frame, jump }) {
   </div>;
 }
 
-export default function IdeaShow({ task, title, onClose, onWorked }) {
+export default function IdeaShow({ task, title, onClose, onWorked, startFrame = 0 }) {
   const dialog = useRef(null);
   const heading = useId();
   const [reduced] = useState(() => window.matchMedia?.('(prefers-reduced-motion: reduce)').matches ||
     localStorage.getItem('dotlink_reduce_motion') === 'true');
-  const [frame, setFrame] = useState(0);
+  const steps = framesFor(task);
+  const [frame, setFrame] = useState(() => Number.isInteger(startFrame) && startFrame >= 0 && startFrame < steps.length ? startFrame : 0);
   const [playing, setPlaying] = useState(!reduced);
   const [paused, setPaused] = useState(false);
-  const steps = framesFor(task);
   const last = frame === steps.length - 1;
   const caption = steps[frame];
   const Visual = hasDiagram(task) ? Diagram : ({

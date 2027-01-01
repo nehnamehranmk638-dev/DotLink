@@ -10,6 +10,7 @@ from app.postgres import PostgresDatabase
 from app.models.schemas import SessionStartResumeRequest, QuizSubmitRequest, QuizSubmitResponse
 from app.services.mastery_gate import evaluate_mastery_submission
 from app.agents.activity_planner import review_tasks, upgrade_legacy
+from app.agents.personal_tutor import TutorTurn, tutor_reply
 
 router = APIRouter(tags=["play"])
 
@@ -352,6 +353,44 @@ async def get_session_details(id: str, parent: dict = Depends(get_current_parent
         }
     finally:
         await db.close()
+
+@router.post("/sessions/{id}/tutor")
+async def personal_tutor(id: str, turn: TutorTurn, parent: dict = Depends(get_current_parent)):
+    """Coach a single activity without writing scores or advancing the session."""
+    db = await get_db()
+    try:
+        cursor = await db.execute("""
+            SELECT s.topic_id, t.name, t.start_page, t.end_page, t.textbook_id,
+                   b.grade, c.grade AS learner_grade, lb.scenes_json,
+                   (SELECT COUNT(*) FROM attempts a JOIN sessions h ON h.id = a.session_id
+                    WHERE h.child_id = s.child_id AND h.topic_id = s.topic_id AND a.is_correct = 0) AS missed,
+                   (SELECT COUNT(*) FROM attempts a JOIN sessions h ON h.id = a.session_id
+                    WHERE h.child_id = s.child_id AND h.topic_id = s.topic_id AND a.is_correct = 1) AS correct
+            FROM sessions s JOIN children c ON c.id = s.child_id
+            JOIN topics t ON t.id = s.topic_id
+            JOIN textbooks b ON b.id = t.textbook_id AND b.parent_id = c.parent_id
+            JOIN lesson_bundles lb ON lb.topic_id = t.id
+            WHERE s.id = ? AND c.parent_id = ? AND s.status IN ('active', 'paused')
+        """, (id, parent["id"]))
+        row = await cursor.fetchone()
+        if not row:
+            raise HTTPException(404, "Session not found")
+        scenes = json.loads(row["scenes_json"])
+        if turn.scene_index >= len(scenes):
+            raise HTTPException(404, "Activity not found")
+        await upgrade_legacy(db, row, scenes)
+        task = scenes[turn.scene_index].get("activity")
+        if not task or task.get("kind") != turn.kind or not task.get("items"):
+            raise HTTPException(409, "This lesson has changed. Reopen it to refresh the activities.")
+        grade = row["learner_grade"]
+        history = dict(correct=row["correct"], missed=row["missed"])
+    finally:
+        await db.close()
+    try:
+        return await tutor_reply(task, turn, grade, history)
+    except ValueError as exc:
+        raise HTTPException(422, "Invalid activity step") from exc
+
 
 @router.get("/sessions/{id}/quiz-questions")
 async def get_quiz_questions(

@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import './ActivityBoard.css';
 
 import { labels } from './activities';
 import IdeaShow from './IdeaShow';
+import PersonalTutor from './PersonalTutor';
 import { FractionDisc, Guide, NumberColumns, Sparkles } from './LessonArt';
 
 function mixed(count, avoidOriginal = false) {
@@ -22,7 +23,7 @@ function Choice({ task, guided, solve, miss }) {
     <button key={idx} disabled={wrong.includes(idx)} onClick={() => {
       if (idx === 0) return solve();
       setWrong([...wrong, idx]);
-      miss(task.items[idx].link);
+      miss(task.items[idx].link, 0, idx);
     }}>
       {!task.digits && <b>{wrong.includes(idx) ? '↻' : String.fromCharCode(65 + position)}</b>}
       <span dir="auto">{task.items[idx].text}</span>
@@ -30,23 +31,27 @@ function Choice({ task, guided, solve, miss }) {
   ))}</div>;
 }
 
-function Arrange({ task, guided, solve, miss }) {
+function Arrange({ task, guided, solve, miss, onFocusItem }) {
   const digits = task.kind === 'place';
   const pieces = digits ? task.items[0].text.replaceAll(',', '').split('') : task.items.map(i => i.text);
   const [deck] = useState(() => mixed(pieces.length, true));
   const [chosen, setChosen] = useState(() => guided && pieces.length > 2 ? [0] : []);
   const value = (i, digit) => Number(digit) * 10 ** (pieces.length - 1 - i);
   const full = chosen.length === pieces.length;
+  const mismatch = chosen.findIndex((id, i) => pieces[id] !== pieces[i]);
+  const focus = mismatch < 0 ? Math.min(chosen.length, pieces.length - 1) : mismatch;
+  useEffect(() => { onFocusItem(focus); }, [focus, onFocusItem]);
   const add = i => {
     if (!Number.isInteger(i) || !deck.includes(i) || chosen.includes(i)) return;
     setChosen([...chosen, i]);
   };
   function check() {
-    const first = chosen.findIndex((id, i) => pieces[id] !== pieces[i]);
+    const first = mismatch;
     if (first === -1) return solve();
     setChosen(chosen.slice(0, first));
     miss(digits ? 'Look at the place worth ' + value(first, 1).toLocaleString() + '. Which digit belongs there?'
-      : first ? 'I kept the pieces that fit. What comes right after “' + pieces[first - 1] + '”?' : task.hint);
+      : first ? 'I kept the pieces that fit. What comes right after “' + pieces[first - 1] + '”?' : task.hint,
+      first, chosen[first]);
   }
   return <>
     {digits && <div className="lab-sum">{pieces.map((d,i) => value(i,d)).filter(Boolean).join(' + ')}</div>}
@@ -71,7 +76,7 @@ function Arrange({ task, guided, solve, miss }) {
   </>;
 }
 
-function Connect({ task, guided, solve, miss, clear }) {
+function Connect({ task, guided, solve, miss, clear, onFocusItem }) {
   const { items, kind } = task;
   const sorting = kind === 'sort';
   const [deck] = useState(() => mixed(items.length));
@@ -82,9 +87,10 @@ function Connect({ task, guided, solve, miss, clear }) {
   const [count, setCount] = useState(guided && items.length > 2 ? 1 : 0);
   const [over, setOver] = useState('');
   const current = items[deck[count]];
+  useEffect(() => { onFocusItem(deck[count]); }, [deck, count, onFocusItem]);
   const completed = deck.slice(0, count).map(i => items[i]);
   function assign(link) {
-    if (link !== current.link) return miss(task.hint);
+    if (link !== current.link) return miss(task.hint, deck[count], items.findIndex(i => i.link === link));
     if (count + 1 === items.length) return solve();
     clear();
     setCount(count + 1);
@@ -129,7 +135,7 @@ function FractionLab({ task, guided, solve, miss }) {
     </div>)}
     {built ? <div className="lab-bank">{targets.map(([n,d], i) => (
       <button key={i} onClick={() => n * targets[1-i][1] > targets[1-i][0] * d
-        ? solve() : miss('Compare the ends of the shaded strips. Which reaches farther?')}>
+        ? solve() : miss('Compare the ends of the shaded strips. Which reaches farther?', 0, i)}>
         {n}/{d} is larger
       </button>))}</div> : <p>Match both labels to unlock the comparison.</p>}
   </>;
@@ -204,26 +210,51 @@ export function WordReveal({ text, title, keywords, children }) {
   </section>;
 }
 
-export default function ActivityBoard({ task, mode, result, onComplete, onHelp, title, index, total, onDemo }) {
+export default function ActivityBoard({ task, mode, result, onComplete, onHelp, title, index, total, onDemo,
+  sessionId, recent = [], usedHelp = false }) {
   const [misses, setMisses] = useState(0);
   const [feedback, setFeedback] = useState('');
   const [hint, setHint] = useState(false);
   const [book, setBook] = useState(false);
   const [demo, setDemo] = useState(false);
   const [watched, setWatched] = useState(false);
+  const [turn, setTurn] = useState(null);
+  const [trail, setTrail] = useState([]);
+  const [turnId, setTurnId] = useState(0);
+  const [attempt, setAttempt] = useState({ position: 0, selected: null });
+  const [focusItem, setFocusItem] = useState(0);
+  const [startFrame, setStartFrame] = useState(0);
   const [emoji, label] = labels[task.kind];
   const Activity = activities[task.kind];
   const guided = mode === 'guided';
-  function miss(message) {
+  const done = Boolean(result);
+  function ask(reason, work = attempt, practice = null) {
+    if (!done) onHelp();
+    setTurnId(n => n + 1);
+    setTurn({ scene_index: index, kind: task.kind, reason, ...work,
+      misses: Math.min(20, misses + Number(reason === 'mistake')), recent, tried: trail, practice });
+  }
+  function miss(message, position, selected) {
     setMisses(n => n + 1);
     setFeedback(message || task.hint);
-    onHelp();
+    const work = { position, selected };
+    setAttempt(work);
+    if (sessionId && misses < 2) {
+      ask('mistake', work);
+    } else {
+      onHelp();
+      setTurn(null);
+    }
   }
-  const done = Boolean(result);
-  function explain(open) {
+  function explain(open, frame = 0) {
     if (open && !done) { onHelp(); setWatched(true); }
+    setStartFrame(frame);
     onDemo?.(open);
     setDemo(open);
+  }
+  function finish(value) {
+    setTurn(null);
+    onComplete(value);
   }
   return <section className="lesson-lab" data-kind={task.kind}
     data-reduced={localStorage.getItem('dotlink_reduce_motion') === 'true'}>
@@ -239,8 +270,8 @@ export default function ActivityBoard({ task, mode, result, onComplete, onHelp, 
         <span aria-hidden="true">▶</span> Explain this idea
       </button>
     </div>
-    {demo && <IdeaShow task={task} title={title} onClose={() => explain(false)}
-      onWorked={done ? undefined : () => { explain(false); onComplete('shown'); }} />}
+    {demo && <IdeaShow task={task} title={title} startFrame={startFrame} onClose={() => explain(false)}
+      onWorked={done ? undefined : () => { explain(false); finish('shown'); }} />}
     <div className="lab-desk">
       <div className="lab-label"><span aria-hidden="true">{emoji}</span>{label}</div>
       <h2 dir="auto">{task.prompt}</h2>
@@ -251,23 +282,36 @@ export default function ActivityBoard({ task, mode, result, onComplete, onHelp, 
         <strong>{result === 'shown' ? 'Worked example' : '✓ You got it!'}</strong>
         <Solution task={task} />
         <p dir="auto">{task.why}</p>
-        {result === 'independent' && !guided && task.extension && <details open={mode === 'stretch'}>
+        {result === 'independent' && !guided && task.extension && (!sessionId || mode === 'stretch') && <details open={mode === 'stretch'}>
           <summary>Take it further</summary>
           <p>{task.extension.question}</p>
           <details><summary>Compare your thinking</summary>{task.extension.answer}</details>
         </details>}
       </div> : <>
         {guided && <p className="lab-guidance">💡 {task.hint}</p>}
-        <Activity task={task} guided={guided} clear={() => setFeedback('')}
-          solve={() => onComplete(misses || hint || book || watched ? 'helped' : 'independent')} miss={miss} />
+        <Activity task={task} guided={guided} onFocusItem={setFocusItem} clear={() => {
+          setFeedback(''); setTurn(null); setAttempt({ position: 0, selected: null }); setTrail([]);
+        }}
+          solve={() => finish(misses || hint || book || watched || usedHelp ? 'helped' : 'independent')} miss={miss} />
         {feedback && <p key={misses} role="status" className="lab-guidance">Try again. {feedback}</p>}
         <div className="lab-tools">
+          {sessionId && !turn && <button className="lab-tutor-button" onClick={() =>
+            ask('ask', attempt.position === focusItem ? attempt : { position: focusItem, selected: null })}>
+            <Guide/> Ask my tutor
+          </button>}
           {!guided && !hint && <button onClick={() => { setHint(true); onHelp(); }}>💡 Give me a hint</button>}
           <button aria-expanded={book} onClick={() => { setBook(!book); onHelp(); }}>📖 {book ? 'Hide the book' : 'Look in the book'}</button>
           {(misses >= 2 || hint || guided || book) && <button aria-haspopup="dialog" onClick={() => explain(true)}>Show me how</button>}
         </div>
         {hint && !feedback && <p className="lab-guidance" role="status">{task.hint}</p>}
       </>}
+      {sessionId && !turn && result === 'independent' && !guided && mode !== 'stretch' && task.extension &&
+        <button className="lab-tutor-button" onClick={() => ask('challenge')}><Guide/> Challenge me</button>}
+      {turn && <PersonalTutor key={turnId} sessionId={sessionId} task={task} turn={turn}
+        onTrail={setTrail}
+        onClose={() => setTurn(null)} onWatch={frame => explain(true, frame)}
+        onNext={practice => ask(practice === 'missed' ? 'retry' : 'another',
+          { position: turn.position, selected: turn.selected }, practice)} />}
       {(book || done) && <details open={book}>
         <summary>From your textbook</summary><BookClue task={task} />
       </details>}

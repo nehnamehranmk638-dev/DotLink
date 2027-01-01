@@ -459,6 +459,15 @@ export const api = {
     return res.json();
   },
 
+  async getTutorMove(sessionId, turn, signal) {
+    const res = await request(`/sessions/${sessionId}/tutor`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', ...getAuthHeader() },
+      body: JSON.stringify(turn), signal
+    });
+    if (!res.ok) throw new Error('Tutor unavailable');
+    return res.json();
+  },
+
   async updateSessionScene(sessionId, sceneIndex) {
     const res = await request(`/sessions/${sessionId}/update-scene`, {
       method: 'POST', headers: { 'Content-Type': 'application/json', ...getAuthHeader() },

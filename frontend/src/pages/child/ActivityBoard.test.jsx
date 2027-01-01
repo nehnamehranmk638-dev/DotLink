@@ -1,6 +1,6 @@
 import React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { api } from '../../api';
 import ActivityBoard, { WordReveal } from './ActivityBoard';
@@ -182,6 +182,7 @@ const first = activity('predict', [item('Rise'), item('Fall', 'The air is warmer
 const next = { ...activity('build', [item('Warm'), item('air'), item('rises')]),
   extension: { question: 'What about cooler air?', answer: 'Compare their densities.' } };
 function openLesson() {
+  const tutor = vi.spyOn(api, 'getTutorMove').mockResolvedValue({ move: 'strategy', message: 'Watch the air.' });
   vi.spyOn(api, 'getSessionDetails').mockResolvedValue({
     topic_name: 'Air currents', scenes: [first, next].map(task => ({ activity: task, narration_text: 'Sample note.' })),
   });
@@ -189,7 +190,60 @@ function openLesson() {
   render(<MemoryRouter initialEntries={['/play/session/s']}><Routes>
     <Route path="/play/session/:sessionId" element={<AnimatedLessonPlayer />} />
   </Routes></MemoryRouter>);
+  return tutor;
 }
+
+it('coaches the actual mistake, changes approach and leaves the main answer to the child', async () => {
+  const tutor = openLesson();
+  tutor.mockResolvedValueOnce({ move: 'practice', message: 'Think about temperature.',
+    question: 'Which word belongs?', choices: ['Warm', 'Cold'], correct: 0, feedback: 'Warm air rises.' })
+    .mockResolvedValueOnce({ move: 'picture', message: 'Look closely.', frame: 1 });
+  await screen.findByText('Air currents');
+  fireEvent.click(button(/Fall/));
+  await screen.findByText('Which word belongs?');
+  expect(tutor.mock.calls[0][1]).toMatchObject({ reason: 'mistake', selected: 1, misses: 1, scene_index: 0 });
+  fireEvent.click(button('Cold'));
+  expect(button(/Continue →/)).toBeDisabled();
+  fireEvent.click(button('Help me with that'));
+  await screen.findByText(/Watch this step/);
+  expect(tutor.mock.calls[1][1]).toMatchObject({ practice: 'missed', tried: ['practice'], selected: 1 });
+  fireEvent.click(button(/Watch this step/));
+  expect(button('Step 2 of 3')).toHaveAttribute('aria-current', 'step');
+  fireEvent.click(button('Back to activity'));
+  expect(button(/Fall/)).toBeDisabled();
+  fireEvent.click(button(/Rise/));
+  expect(screen.queryByRole('complementary', { name: 'My tutor' })).toBeNull();
+  fireEvent.click(button(/Continue →/));
+  fireEvent.click(button('Ask my tutor'));
+  await screen.findByText('Watch the air.');
+  expect(tutor.mock.calls[2][1].recent).toEqual(['helped']);
+});
+
+it('cancels stale help and keeps guidance available when the tutor is offline', async () => {
+  const tutor = openLesson();
+  tutor.mockRejectedValueOnce(new Error('offline')).mockImplementationOnce(() => new Promise(() => {}));
+  await screen.findByText('Air currents');
+  fireEvent.click(button('Ask my tutor'));
+  await screen.findByText('Check the diagram.');
+  fireEvent.click(button('Try another way'));
+  await waitFor(() => expect(tutor).toHaveBeenCalledTimes(2));
+  const signal = tutor.mock.calls[1][2];
+  fireEvent.click(button(/Rise/));
+  expect(signal.aborted).toBe(true);
+  expect(button(/Continue →/)).toBeEnabled();
+});
+
+it('asks about the next empty column without wiping completed pieces', async () => {
+  const tutor = vi.spyOn(api, 'getTutorMove').mockResolvedValue({ move: 'strategy', message: 'Find the next column.' });
+  render(<ActivityBoard sessionId="demo" task={activity('place', [item('3,057')])} index={0}
+    total={1} onHelp={vi.fn()} onComplete={vi.fn()}/>);
+  fireEvent.click(button('3'));
+  fireEvent.click(button('0'));
+  fireEvent.click(button('Ask my tutor'));
+  await screen.findByText('Find the next column.');
+  expect(tutor.mock.calls[0][1]).toMatchObject({ kind: 'place', position: 2, selected: null });
+  expect(screen.getByRole('group', { name: 'Your answer' })).toHaveTextContent('3');
+});
 
 it('uses prior errors for guided practice and speaks only on request', async () => {
   vi.stubGlobal('speechSynthesis', { speak: vi.fn(), cancel: vi.fn() });

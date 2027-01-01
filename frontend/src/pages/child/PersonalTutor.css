@@ -1,0 +1,31 @@
+.lesson-lab .lab-tutor-button {
+  display: inline-flex; align-items: center; gap: 7px; border-radius: 32px;
+  background: #ffe7a4; box-shadow: 0 4px #e8bc60; padding: 9px 17px;
+}
+.lab-tutor-button .lesson-guide { width: 32px; }
+.personal-tutor {
+  margin: 18px auto 12px; padding: clamp(12px, 2.4vw, 22px);
+  max-width: 660px; text-align: start; border-radius: 26px;
+  background: #fffaf0; border: 3px solid #ffda88; box-shadow: 0 5px #e7ba633d;
+  animation: lesson-pop .28s ease-out; scroll-margin: 20px;
+}
+.tutor-head, .tutor-options, .tutor-actions { display: flex; align-items: center; gap: 12px; }
+.tutor-head > div { flex: 1; }
+.tutor-head .lesson-guide { width: 56px; }
+.tutor-head small, .personal-tutor blockquote small { color: #78538e; font-weight: 800; }
+.tutor-head h3 { font-size: 1.24rem; line-height: 1.18; }
+.personal-tutor .tutor-head button { padding: 6px; width: 40px; border-radius: 100%; box-shadow: 0 3px #f4dfba; }
+.tutor-body { display: grid; gap: 10px; margin-top: 10px; grid-template-columns: minmax(0,1fr); }
+.tutor-body p { margin: 0; }
+.personal-tutor blockquote, .tutor-result { border-radius: 15px; background: white; padding: 11px 16px; margin: 0; }
+.personal-tutor mark { border-radius: 5px; color: inherit; background: #ffe38a; }
+.tutor-options, .tutor-actions { flex-wrap: wrap; margin: 2px 0 6px; }
+.tutor-options button { flex: 1 1 120px; box-shadow: 0 4px #cdb1ec; border: 2px solid #e7d6fb; }
+.personal-tutor .tutor-options button[data-correct=true] { background: #dcf6d9; border-color: #7bb481; opacity: 1; }
+.tutor-actions button { font-size: .95rem; background: #eee0fc; padding: 8px 14px; box-shadow: 0 3px #cdb1ec; border-radius: 28px; }
+.tutor-actions button:last-child { background: #ccecd1; box-shadow: 0 3px #94be98; }
+@media (max-width: 520px) {
+  .tutor-head .lesson-guide { width: 38px; }
+  .tutor-actions button { flex: 1 1 auto; }
+  .tutor-head h3 { font-size: 1.05rem; }
+}
