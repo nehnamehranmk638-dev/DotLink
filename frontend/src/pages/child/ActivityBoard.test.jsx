@@ -1,9 +1,9 @@
 import React from 'react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { api } from '../../api';
-import ActivityBoard from './ActivityBoard';
+import ActivityBoard, { WordReveal } from './ActivityBoard';
 import AnimatedLessonPlayer from './AnimatedLessonPlayer';
 import { playable } from './activities';
 
@@ -17,7 +17,87 @@ function show(task) {
   return complete;
 }
 beforeEach(() => sessionStorage.clear());
-afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+afterEach(() => { cleanup(); vi.useRealTimers(); vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+function openShow() {
+  fireEvent.click(button(/Explain this idea/));
+  return within(screen.getByRole('dialog'));
+}
+
+it('pauses, replays and experiments without changing the child’s own fraction answer', () => {
+  vi.useFakeTimers();
+  const complete = show(activity('fractions', [item('1/2'), item('2/3')]));
+  fireEvent.click(button('Shade 1 of 2'));
+  const demo = openShow();
+  fireEvent.click(button(/Pause/));
+  act(() => vi.advanceTimersByTime(12000));
+  expect(demo.getByText('0/2')).toBeInTheDocument();
+  fireEvent.click(button(/Play/));
+  act(() => vi.advanceTimersByTime(8200));
+  expect(demo.getByText('1/2')).toBeInTheDocument();
+  fireEvent.click(button('Step 4 of 4'));
+  expect(demo.getByText('1/2 < 2/3')).toBeInTheDocument();
+  fireEvent.click(button('Add a slice on the left'));
+  expect(demo.getByText('2/2 > 2/3')).toBeInTheDocument();
+  fireEvent.click(button('Add a slice on the right'));
+  expect(demo.getByText('2/2 = 3/3')).toHaveTextContent('Equal!');
+  fireEvent.click(button(/Replay/));
+  expect(demo.getByText('0/2')).toBeInTheDocument();
+  fireEvent.click(button('Back to activity'));
+  expect(screen.queryByRole('dialog')).toBeNull();
+  expect(button('Shade 1 of 2')).toHaveAttribute('aria-pressed', 'true');
+  expect(button('Shade 2 of 3')).toHaveAttribute('aria-pressed', 'false');
+  expect(complete).not.toHaveBeenCalled();
+});
+
+it('reveals key words in older notes without losing the original text', () => {
+  const text = 'पौधों को पानी चाहिए।';
+  render(<WordReveal title="Plants" text={text} keywords={new Set(['पानी'])}>
+    <p>{text}</p>
+  </WordReveal>);
+  const card = button(/पौधों/);
+  expect(card).not.toHaveTextContent('पानी');
+  fireEvent.click(card);
+  expect(card).toHaveTextContent(text);
+  expect(screen.getByText(text, { selector: 'p' })).not.toBeVisible();
+  fireEvent.click(screen.getByText('Lesson notes'));
+  expect(screen.getByText(text, { selector: 'p' })).toBeVisible();
+});
+
+it('lets a child choose a column, including zero, and honours reduced motion', () => {
+  vi.stubGlobal('matchMedia', () => ({ matches: true }));
+  show(activity('place', [item('3,057')]));
+  const demo = openShow();
+  expect(demo.getByRole('button', { name: /Play/ })).toBeInTheDocument();
+  fireEvent.click(button('Digit 0 in column 2'));
+  expect(demo.getByText(/Zero keeps/)).toBeInTheDocument();
+  fireEvent.click(button('Digit 5 in column 3'));
+  expect(demo.getByText(/5 × 10 = 50/)).toBeInTheDocument();
+});
+
+it.each(['match', 'sort', 'order', 'build', 'predict', 'evidence'])('steps through %s and records worked help only on confirmation', kind => {
+  const complete = show(activity(kind, [item('Wind', 'Moves air'), item('Sun', 'Gives light')]));
+  const demo = openShow();
+  const steps = demo.getAllByRole('button', { name: /Step [0-9]+ of/ });
+  fireEvent.click(steps.at(-1));
+  expect(complete).not.toHaveBeenCalled();
+  fireEvent.click(button(/Continue with help/));
+  expect(complete).toHaveBeenCalledWith('shown');
+});
+
+it('allows direct navigation through evidence-backed concept diagrams', () => {
+  const task = activity('predict', [item('Sun'), item('Plant')]);
+  task.diagram = [
+    { symbol: 'sun', label: 'Sun', caption: 'The sun provides light.', evidence: 1 },
+    { symbol: 'plant', label: 'Plant', caption: 'Leaves use light.', evidence: 2 },
+  ];
+  show(task);
+  const demo = openShow();
+  fireEvent.click(demo.getByRole('button', { name: 'Plant' }));
+  expect(demo.getByText('Leaves use light.')).toBeInTheDocument();
+  fireEvent.click(demo.getByText('See the clue on page 8'));
+  expect(demo.getByText('Read about Plant')).toBeVisible();
+});
 
 it('makes children build both fraction strips before comparing the shaded lengths', () => {
   const complete = show(activity('fractions', [item('2/5'), item('3/8')]));

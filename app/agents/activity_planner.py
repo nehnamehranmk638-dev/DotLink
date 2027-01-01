@@ -16,10 +16,15 @@ def _object(**fields):
 
 
 _STRING = {"type": "string"}
+_SYMBOLS = ["sun", "cloud", "water", "plant", "animal", "person", "earth", "energy",
+            "gear", "clock", "book", "speech", "idea", "question", "heart", "star"]
 ACTIVITY_SCHEMA = _object(
     kind={"type": "string", "enum": ["predict", "match", "order", "sort", "evidence", "fractions", "place"]},
     prompt=_STRING, hint=_STRING, why=_STRING,
     extension=_object(question=_STRING, answer=_STRING),
+    diagram={"type": "array", "items": _object(label=_STRING, caption=_STRING,
+             symbol={"type": "string", "enum": _SYMBOLS},
+             evidence={"type": "integer"})},
     items={"type": "array", "items": _object(text=_STRING, link=_STRING, quote=_STRING, page={"type": "integer"})},
 )
 
@@ -31,6 +36,11 @@ Between them vary the activity mechanics. Include an activity in each scene:
 - prompt: a concrete task with a clear goal. hint: a strategy without the solution. why: explain the
   solution and address a likely misconception in one or two short sentences.
 - extension: give a harder transfer question and a brief worked answer using the same evidence.
+- diagram: for a concept that benefits from a visual explanation, storyboard 2–4 connected
+  steps showing WHY it works (a process, a chain of causes, or events in a story). For each
+  step give a distinct short label copied from the material, a fitting symbol, a brief caption
+  explaining the change or connection, and evidence (1-based item number whose quote contains
+  the label and supports the caption). Use [] if unsupported or for fractions and place value.
 - For EACH item, give page and a short exact supporting quote from that page. No invented facts.
 - predict: 2–4 possible outcomes in text, correct FIRST. link explains the misconception for each
   wrong option. Never repeat the separate check question.
@@ -139,12 +149,37 @@ def _compile(raw, pages):
     if not (5 <= len(prompt) <= 260 and 4 <= len(hint) <= 240 and 5 <= len(why) <= 420):
         return
     task = _task(kind, prompt, hint, why, items)
+    diagram = _diagram(raw.get("diagram"), items)
+    if diagram:
+        task["diagram"] = diagram
     extra = raw.get("extension")
     if isinstance(extra, dict):
         question, answer = clean(extra.get("question")), clean(extra.get("answer"))
         if 5 <= len(question) <= 220 and 5 <= len(answer) <= 300:
             task["extension"] = dict(question=question, answer=answer)
     return task
+
+
+def _diagram(frames, items):
+    """Discard an unsupported illustration without losing a valid activity."""
+    if not isinstance(frames, list) or not 2 <= len(frames) <= 4:
+        return
+    result = []
+    for frame in frames:
+        if not isinstance(frame, dict):
+            return
+        ref = frame.get("evidence")
+        if type(ref) is not int or not 1 <= ref <= len(items):
+            return
+        label, caption = clean(frame.get("label")), clean(frame.get("caption"))
+        symbol = clean(frame.get("symbol"))
+        if (not 1 <= len(label) <= 48 or not 4 <= len(caption) <= 160
+                or key(label) not in key(items[ref-1]["quote"])
+                or symbol not in _SYMBOLS
+                or any(key(step["label"]) == key(label) for step in result)):
+            return
+        result.append(dict(label=label, caption=caption, symbol=symbol, evidence=ref))
+    return result
 
 
 def _lines(pages):

@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { api } from '../../api';
-import ActivityBoard from './ActivityBoard';
+import ActivityBoard, { WordReveal } from './ActivityBoard';
 import { playable } from './activities';
 import { sound } from '../../utils/soundEffects';
 import { useRemediationFlow } from '../../remediation';
@@ -72,6 +72,7 @@ function Lesson({ sessionId }) {
   const [evaluationFeedback, setEvaluationFeedback] = useState(null);
 
   const [idlePaused, setIdlePaused] = useState(false);
+  const [watching, setWatching] = useState(false);
   const [answerPending, setAnswerPending] = useState(false);
   const [answerError, setAnswerError] = useState('');
   const completedQuestions = useRef(new Set());
@@ -400,7 +401,7 @@ function Lesson({ sessionId }) {
   return (
     <div style={{ maxWidth: '920px', margin: '0 auto', position: 'relative' }}>
       {flow.remediationPopup}
-      <StudentInactivity paused={flow.isRemediating || showResumeModal || !session}
+      <StudentInactivity paused={flow.isRemediating || showResumeModal || watching || !session}
         onPause={() => { setIdlePaused(true); handleStopSpeaking(); }}
         onResume={() => { setIdlePaused(false); api.postIdle(sessionId, { responded: true }).catch(() => {}); }}
         onAutoPause={() => { api.postIdle(sessionId, { responded: false }).catch(() => {}); handlePauseAndExit(); }} />
@@ -459,6 +460,7 @@ function Lesson({ sessionId }) {
             <ActivityBoard key={currentSceneIdx} task={task} mode={mode}
               title={session.topic_name || currentScene.title} index={currentSceneIdx} total={scenes.length}
               result={step.result}
+              onDemo={open => { if (open) handleStopSpeaking(); setWatching(open); }}
               onHelp={() => record({ needsHelp: true })}
               onComplete={result => {
                 handleStopSpeaking();
@@ -467,13 +469,14 @@ function Lesson({ sessionId }) {
               }} />
             {explanation && <details className="lab-reading" key={'reading-' + currentSceneIdx}
               onToggle={event => { if (event.currentTarget.open && !step.result) record({ needsHelp: true }); }}>
-              <summary>Explain this idea</summary>
+              <summary>Lesson notes</summary>
               <p dir="auto">{renderInteractiveNarration(explanation)}</p>
             </details>}
-          </> : <section className="lab-reading">
-            <h2>{currentScene.title}</h2>
-            <p dir="auto">{renderInteractiveNarration(explanation)}</p>
-          </section>}
+          </> :
+            <WordReveal key={currentSceneIdx} text={explanation} title={currentScene.title || session.topic_name}
+              keywords={new Set(highlightedWords.map(hw => hw?.word?.toLowerCase()))}>
+              <p dir="auto">{renderInteractiveNarration(explanation)}</p>
+            </WordReveal>}
           <div className="lab-foot">
             <button className="btn btn-secondary" disabled={currentSceneIdx === 0}
               onClick={() => { handleStopSpeaking(); setCurrentSceneIdx(currentSceneIdx - 1); }}>

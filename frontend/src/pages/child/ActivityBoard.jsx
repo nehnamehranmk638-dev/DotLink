@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import './ActivityBoard.css';
 
 import { labels } from './activities';
+import IdeaShow from './IdeaShow';
+import { FractionDisc, Guide, Sparkles } from './LessonArt';
 
 function mixed(count, avoidOriginal = false) {
   const arr = Array.from({ length: count }, (_, i) => i);
@@ -22,7 +24,7 @@ function Choice({ task, guided, solve, miss }) {
       setWrong([...wrong, idx]);
       miss(task.items[idx].link);
     }}>
-      <b>{String.fromCharCode(65 + position)}</b> <span dir="auto">{task.items[idx].text}</span>
+      <b>{wrong.includes(idx) ? '↻' : String.fromCharCode(65 + position)}</b> <span dir="auto">{task.items[idx].text}</span>
     </button>
   ))}</div>;
 }
@@ -77,6 +79,7 @@ function Connect({ task, guided, solve, miss, clear }) {
     return mixed(unique.length).map(i => unique[i]);
   });
   const [count, setCount] = useState(guided && items.length > 2 ? 1 : 0);
+  const [over, setOver] = useState('');
   const current = items[deck[count]];
   const completed = deck.slice(0, count).map(i => items[i]);
   function assign(link) {
@@ -86,11 +89,19 @@ function Connect({ task, guided, solve, miss, clear }) {
     setCount(count + 1);
   }
   return <>
-    <p>{sorting ? 'Choose a group for this card.' : 'Choose the matching clue.'} · {count + 1} of {items.length}</p>
-    <div className="lab-focus" dir="auto" aria-live="polite">{current.text}</div>
-    <div className="lab-choices">{links.map(link => {
+    <p>{sorting ? 'Drag the card into a group or tap the group.' : 'Drag the card to its clue or tap the matching clue.'} · {count + 1} of {items.length}</p>
+    <div className="lab-focus" dir="auto" aria-live="polite" key={count} draggable
+      onDragStart={event => event.dataTransfer.setData('text/plain', current.text)} onDragEnd={() => setOver('')}>
+      {current.text}</div>
+    <div className="lab-choices lab-targets">{links.map(link => {
       const matches = completed.filter(i => i.link === link);
-      return <button key={link} disabled={!sorting && matches.length > 0} onClick={() => assign(link)}>
+      return <button key={link} disabled={!sorting && matches.length > 0} onClick={() => assign(link)}
+        data-over={link === over} onDragOver={event => { event.preventDefault(); setOver(link); }}
+        onDragLeave={() => setOver('')} onDrop={event => {
+          event.preventDefault();
+          setOver('');
+          if (event.dataTransfer.getData('text/plain') === current.text && (sorting || !matches.length)) assign(link);
+        }}>
         <span dir="auto">{link}{matches.map(i => <small key={i.text}>✓ {i.text}</small>)}</span>
       </button>;
     })}</div>
@@ -104,7 +115,7 @@ function FractionLab({ task, guided, solve, miss }) {
   return <>
     <p>Shade each strip to build the fraction on its left. Tap a piece to move the edge.</p>
     {targets.map(([n,d], i) => <div className="lab-fraction" key={i}>
-      <strong>{n}/{d}</strong>
+      <strong><FractionDisc count={counts[i]} parts={d} colour={i ? '#46946d' : '#9369c5'}/>{n}/{d}</strong>
       <div role="group" aria-label={'Build ' + n + '/' + d}>
         {Array.from({ length: d }, (_, j) => <button key={j} aria-label={'Shade ' + (j + 1) + ' of ' + d}
           aria-pressed={j < counts[i]} onClick={() => {
@@ -150,12 +161,54 @@ const activities = {
   place: Arrange, build: Arrange, fractions: FractionLab,
 };
 
-export default function ActivityBoard({ task, mode, result, onComplete, onHelp, title, index, total }) {
+// Some older scenes have narration but no structured activity or page citations.
+// Let the child recall words from the notes without grading an inferred answer.
+export function WordReveal({ text, title, keywords, children }) {
+  const [revealed, setRevealed] = useState([]);
+  const lines = text?.match(/[^.!?。！？।\n]+[.!?。！？।]*/gu) || [];
+  const clues = [];
+  const seen = new Set();
+  for (const line of lines) {
+    if (line.length > 250) continue;
+    const words = [...line.matchAll(/[\p{L}\p{M}]+/gu)];
+    if (words.length < 3) continue;
+    const candidates = words.filter(([word]) => !seen.has(word.toLowerCase()));
+    const chosen = candidates.find(([w]) => keywords.has(w.toLowerCase())) ||
+      candidates.filter(([w]) => w.length >= 4).sort((a,b) => b[0].length - a[0].length)[0];
+    if (!chosen) continue;
+    seen.add(chosen[0].toLowerCase());
+    clues.push({ line, word: chosen[0], start: chosen.index });
+    if (clues.length === 3) break;
+  }
+  if (!clues.length) return <section className="lab-reading"><h2>{title}</h2>{children}</section>;
+  return <section className="lesson-lab" data-kind="evidence"
+    data-reduced={localStorage.getItem('dotlink_reduce_motion') === 'true'}>
+    <div className="lab-title"><Guide happy={revealed.length === clues.length}/><h1 dir="auto">{title}</h1></div>
+    <div className="lab-desk">
+      <h2>Can you guess the missing word?</h2>
+      <p>Say it first, then tap the star to check.</p>
+      <div className="demo-lineup">
+        {clues.map(({ line, word, start }, i) => {
+          const open = revealed.includes(i);
+          return <button key={i} dir="auto" aria-pressed={open}
+            onClick={() => setRevealed(open ? revealed.filter(n => n !== i) : [...revealed, i])}>
+            <span>{line.slice(0,start)}<strong key={String(open)} className="lab-reveal">
+              {open ? word : '⭐ …'}</strong>{line.slice(start + word.length)}</span>
+          </button>;
+        })}
+      </div>
+    </div>
+    <details className="lab-reading"><summary>Lesson notes</summary>{children}</details>
+  </section>;
+}
+
+export default function ActivityBoard({ task, mode, result, onComplete, onHelp, title, index, total, onDemo }) {
   const [misses, setMisses] = useState(0);
   const [feedback, setFeedback] = useState('');
   const [hint, setHint] = useState(false);
   const [book, setBook] = useState(false);
-  const [worked, setWorked] = useState(false);
+  const [demo, setDemo] = useState(false);
+  const [watched, setWatched] = useState(false);
   const [emoji, label] = labels[task.kind];
   const Activity = activities[task.kind];
   const guided = mode === 'guided';
@@ -165,17 +218,32 @@ export default function ActivityBoard({ task, mode, result, onComplete, onHelp, 
     onHelp();
   }
   const done = Boolean(result);
-  return <section className="lesson-lab" data-kind={task.kind}>
+  function explain(open) {
+    if (open && !done) { onHelp(); setWatched(true); }
+    onDemo?.(open);
+    setDemo(open);
+  }
+  return <section className="lesson-lab" data-kind={task.kind}
+    data-reduced={localStorage.getItem('dotlink_reduce_motion') === 'true'}>
     <div className="lab-head">
       <span>{index === 0 ? 'Explore' : index === total - 1 ? 'Final mission' : 'Practice'} · {index + 1} of {total}</span>
       <progress max={total} value={index + Number(done)} aria-label="Lesson steps" />
       <span>{guided ? 'Guided practice' : mode === 'stretch' && task.extension ? 'Extra challenge' : 'Page ' + task.items[0].page}</span>
     </div>
-    {title && <h1 dir="auto">{title}</h1>}
+    <div className="lab-title">
+      <Guide happy={done}/>
+      {title && <h1 dir="auto">{title}</h1>}
+      <button className="lab-watch" aria-haspopup="dialog" onClick={() => explain(true)}>
+        <span aria-hidden="true">▶</span> Explain this idea
+      </button>
+    </div>
+    {demo && <IdeaShow task={task} title={title} onClose={() => explain(false)}
+      onWorked={done ? undefined : () => { explain(false); onComplete('shown'); }} />}
     <div className="lab-desk">
       <div className="lab-label"><span aria-hidden="true">{emoji}</span>{label}</div>
       <h2 dir="auto">{task.prompt}</h2>
       {done ? <div className="lab-success" role="status">
+        {result !== 'shown' && <Sparkles/>}
         <strong>{result === 'shown' ? 'Worked example' : '✓ You got it!'}</strong>
         <Solution task={task} />
         <p dir="auto">{task.why}</p>
@@ -187,19 +255,14 @@ export default function ActivityBoard({ task, mode, result, onComplete, onHelp, 
       </div> : <>
         {guided && <p className="lab-guidance">💡 {task.hint}</p>}
         <Activity task={task} guided={guided} clear={() => setFeedback('')}
-          solve={() => onComplete(misses || hint || book || worked ? 'helped' : 'independent')} miss={miss} />
-        {feedback && <p role="status" className="lab-guidance">Try again. {feedback}</p>}
+          solve={() => onComplete(misses || hint || book || watched ? 'helped' : 'independent')} miss={miss} />
+        {feedback && <p key={misses} role="status" className="lab-guidance">Try again. {feedback}</p>}
         <div className="lab-tools">
           {!guided && !hint && <button onClick={() => { setHint(true); onHelp(); }}>💡 Give me a hint</button>}
           <button aria-expanded={book} onClick={() => { setBook(!book); onHelp(); }}>📖 {book ? 'Hide the book' : 'Look in the book'}</button>
-          {(misses >= 2 || hint || guided || book) && <button onClick={() => {
-            setWorked(true); onHelp();
-          }}>Show me how</button>}
+          {(misses >= 2 || hint || guided || book) && <button aria-haspopup="dialog" onClick={() => explain(true)}>Show me how</button>}
         </div>
         {hint && !feedback && <p className="lab-guidance" role="status">{task.hint}</p>}
-        {worked && <div className="lab-success"><Solution task={task} /><p>{task.why}</p>
-          <button className="lab-check" onClick={() => onComplete('shown')}>Continue with help</button>
-        </div>}
       </>}
       {(book || done) && <details open={book}>
         <summary>From your textbook</summary><BookClue task={task} />

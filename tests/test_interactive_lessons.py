@@ -70,6 +70,21 @@ def test_model_contract_and_grade_control():
     assert make_plan("") == []
 
 
+def test_diagram_is_optional_and_requires_supported_labels_and_symbols():
+    text = "Rain falls on the soil. The seed takes in water."
+    task = dict(kind="order", prompt="What happens first?", hint="Follow the water.",
+                why="Rain brings water to the soil.",
+                items=[dict(page=12, quote=text, text=t) for t in ["Rain", "seed"]],
+                diagram=[dict(label="Rain", caption="Rain reaches the soil.", symbol="water", evidence=1),
+                         dict(label="seed", caption="The seed absorbs water.", symbol="plant", evidence=2)])
+    assert make_plan(text, proposal=task)[0]["diagram"] == task["diagram"]
+    for edit in [dict(evidence=0), dict(evidence=9), dict(symbol="unknown"), dict(label="cactus")]:
+        draft = deepcopy(task)
+        draft["diagram"][0].update(edit)
+        result = make_plan(text, proposal=draft)[0]
+        assert "diagram" not in result and result["kind"] == "order"
+
+
 def test_review_targets_the_page_and_vocabulary_of_a_missed_question():
     scenes = [{}, {}, {}, {}]
     pages = {
