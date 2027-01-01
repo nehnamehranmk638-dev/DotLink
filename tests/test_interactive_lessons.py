@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pytest
 
-from app.agents.activity_planner import plan_activities, review_tasks
+from app.agents.activity_planner import plan_activities, review_tasks, upgrade_legacy
 from app.agents.lesson_revision_agent import AGENT_2_TOOLS
 
 
@@ -97,3 +97,41 @@ def test_review_targets_the_page_and_vocabulary_of_a_missed_question():
     assert len(review) == 1
     assert any(item["page"] == 7 and "pollen" in item["quote"] for item in review[0]["items"])
     assert not review_tasks(scenes, [{**missed[0], "source_page": 99}])
+
+
+@pytest.mark.asyncio
+async def test_wrapped_place_value_example_and_saved_passage_are_repaired(monkeypatch):
+    pages = {
+        3: ("Every digit has a place. In 36,254 the digit 3\n"
+            "is in the ten-thousands place, so its value is 30,000.\n"
+            "2. Write 71,046 in expanded form.\n3. What is the value of the digit 8 in 38,215?"),
+        4: "Write in ascending order: 15,200; 9,870; 15,020; 21,005.",
+        5: "Round 3,847 to the nearest 100.",
+    }
+    async def snapshot(db, topic):
+        return pages
+
+    monkeypatch.setattr("app.agents.activity_planner.get_topic_pages", snapshot)
+    scenes = [dict(source_page=p, scene_num=i, activity_version=1,
+                   activity=dict(kind="build", origin="source")) for i, p in enumerate([3, 3, 4, 5], 1)]
+    await upgrade_legacy(None, dict(topic_id="old", grade=4, name="Big Numbers"), scenes)
+    value, build, order, rounding = [s["activity"] for s in scenes]
+    assert [s["scene_num"] for s in scenes] == [1, 2, 3, 4]
+    assert value["kind"] == "value" and value["digits"] == "36254" and value["power"] == 4
+    assert value["items"][0]["text"] == "30,000"
+    assert value["items"][0]["quote"].startswith("In 36,254 the digit 3 is in")
+    assert "thousands" in value["items"][1]["link"]
+    assert build["kind"] == "place" and build["items"][0]["text"] == "71,046"
+    assert [i["text"] for i in order["items"]] == ["9,870", "15,020", "15,200", "21,005"]
+    assert rounding["kind"] == "round" and rounding["items"][0]["text"] == "3,800"
+    assert "tens digit is 4" in rounding["why"]
+
+
+def test_number_exercises_check_ambiguity_and_round_half_up():
+    tasks = make_plan("What is the value of the digit 8 in 38,215?")
+    assert tasks[0]["items"][0]["text"] == "8,000"
+    assert make_plan("Round 9,950 to the nearest 100.")[0]["items"][0]["text"] == "10,000"
+    assert make_plan("Round 6,540 to the nearest 1,000.")[0]["items"][0]["text"] == "7,000"
+    for source in ("What is the value of the digit 3 in 33,051?", "In 45,810 the digit 3 is missing.",
+                   "is in the ten-thousands place, so its value is 30,000."):
+        assert all(t["kind"] not in {"value", "build"} for t in make_plan(source))

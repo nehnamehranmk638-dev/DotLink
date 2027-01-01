@@ -111,6 +111,35 @@ it('makes children build both fraction strips before comparing the shaded length
   expect(complete).toHaveBeenCalledWith('helped');
 });
 
+it('shows place value by moving left from the ones column and gives specific feedback', () => {
+  const task = { ...activity('value', [item('30,000'), item('3,000', 'Look left of the thousands.')]),
+    digits: '36254', power: 4, why: '3 × 10,000 = 30,000.' };
+  expect(playable(task)).toBe(true);
+  expect(playable({ ...task, power: 5 })).toBe(false);
+  const complete = show(task);
+  fireEvent.click(button('3,000'));
+  expect(screen.getByRole('status')).toHaveTextContent('Look left of the thousands.');
+  expect(complete).not.toHaveBeenCalled();
+  const demo = openShow();
+  expect(demo.getByText(/The 4 is in the ones column/)).toBeInTheDocument();
+  fireEvent.click(button('Step 6 of 6'));
+  expect(demo.getByText(task.why)).toBeInTheDocument();
+  fireEvent.click(button('Back to activity'));
+  fireEvent.click(button('30,000'));
+  expect(complete).toHaveBeenCalledWith('helped');
+});
+
+it('rounds by checking the column immediately to the right', () => {
+  const task = { ...activity('round', [item('3,800'), item('3,900')]), digits: '3847', power: 2 };
+  expect(playable(task)).toBe(true);
+  expect(playable({ ...task, power: 0 })).toBe(false);
+  show(task);
+  const demo = openShow();
+  expect(demo.getByText(/The 8 is in the hundreds column/)).toBeInTheDocument();
+  fireEvent.click(button('Step 2 of 3'));
+  expect(demo.getByText(/The 4 is in the tens column/)).toBeInTheDocument();
+});
+
 it('accepts repeated digit tiles and zero placeholders in the correct positions', () => {
   const complete = show(activity('place', [item('8,308')]));
   expect(screen.getByText('8000 + 300 + 8')).toBeInTheDocument();

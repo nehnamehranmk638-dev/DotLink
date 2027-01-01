@@ -1,5 +1,19 @@
 import React from 'react';
 
+const columnNames = ['ones', 'tens', 'hundreds', 'thousands', 'ten-thousands',
+  'hundred-thousands', 'millions', 'ten-millions', 'hundred-millions'];
+
+export function NumberColumns({ task, focus = task.power, showUnit }) {
+  const { digits } = task;
+  const active = digits.length - 1 - focus;
+  const unit = (10 ** focus).toLocaleString('en-US');
+  return <div className="lab-columns" dir="ltr">
+    <div aria-hidden="true">{[...digits].map((digit, index) =>
+      <span key={index} data-active={index === active}>{digit}</span>)}</div>
+    {showUnit && <strong>The {digits[active]} is in the {columnNames[focus]} column (× {unit}).</strong>}
+  </div>;
+}
+
 // The guide and manipulatives are drawn directly so they stay sharp at any size.
 export function Guide({ happy = false }) {
   return <svg className="lesson-guide" viewBox="0 0 100 100" aria-hidden="true">

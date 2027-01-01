@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
-import { FractionDisc, Guide } from './LessonArt';
+import { FractionDisc, Guide, NumberColumns } from './LessonArt';
 import './IdeaShow.css';
 
 const icons = {
@@ -17,6 +17,13 @@ function hasDiagram(task) {
 function framesFor(task) {
   const { items, kind, why } = task;
   if (hasDiagram(task)) return task.diagram.map(frame => frame.caption);
+  if (kind === 'value') return [
+    ...Array.from({ length: task.power + 1 }, (_, power) => power === 0
+      ? 'Start on the right. This is the ones column.'
+      : 'Move one column left. Multiply the place value by 10.'),
+    why,
+  ];
+  if (kind === 'round') return [task.hint, 'If this digit is 5 or more, round up. Otherwise round down.', why];
   if (kind === 'fractions') return [
     'Start with two equal wholes. The bottom number tells us how many equal slices to make.',
     ...items.map(({ text }) => {
@@ -40,6 +47,14 @@ function framesFor(task) {
     return i ? 'What could follow this part?' : 'Start with the opening words. Which piece fits next?';
   });
   return [task.hint, 'Look closely at the clue from page ' + items[0].page + '.', why];
+}
+
+function NumberWalk({ task, frame }) {
+  const focus = task.kind === 'value' ? Math.min(task.power, frame) : task.power - Number(frame === 1);
+  return <div>
+    <strong>{task.prompt}</strong>
+    <NumberColumns task={task} focus={focus} showUnit />
+  </div>;
 }
 
 function Compare({ task, frame }) {
@@ -166,6 +181,7 @@ export default function IdeaShow({ task, title, onClose, onWorked }) {
   const last = frame === steps.length - 1;
   const caption = steps[frame];
   const Visual = hasDiagram(task) ? Diagram : ({
+    value: NumberWalk, round: NumberWalk,
     fractions: Compare, place: Places, match: Connections, sort: Connections,
     order: Lineup, build: Lineup, evidence: Clues, predict: Clues,
   })[task.kind];

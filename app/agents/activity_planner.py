@@ -45,7 +45,7 @@ Between them vary the activity mechanics. Include an activity in each scene:
 - predict: 2–4 possible outcomes in text, correct FIRST. link explains the misconception for each
   wrong option. Never repeat the separate check question.
 - evidence: make a claim, use 2–4 actual quotes as text, only the FIRST supports it.
-- order: 3–5 short events, instructions or phrases in correct order, each text from its quote.
+- order: 3–5 events, steps or numbers with a meaningful order. Never split sentences into pieces.
 - match: 2–4 distinct terms in text copied from the quotes, each link a different definition or
   consequence. Do not include the answer in the clue.
 - sort: 4–6 distinct examples copied from quotes, link is one of two category names.
@@ -185,6 +185,8 @@ def _diagram(frames, items):
 def _lines(pages):
     seen = set()
     for page, text in sorted(pages.items()):
+        # A wrapped PDF sentence can put the subject and its verb on separate lines.
+        text = re.sub(r"(?<=[\w,])\r?\n[ \t]*(?=[a-z]\w*\b)", " ", text)
         for sentence in re.split(r"(?<=[.!?।。！？])\s*[\n ]+|\n+|(?<=[。！？])", text):
             line = clean(sentence)
             if (len(line) < 4 or line.isdecimal() or key(line) in seen
@@ -196,23 +198,83 @@ def _lines(pages):
             yield page, line
 
 
-def _tiles(line, size):
-    page, text = line
-    words = text.split()
-    if len(words) < 2:
-        # Preserve combining marks in scripts that use them. Split unspaced
-        # passages only at natural punctuation or between ideographs.
-        words = [w for w in re.split(r"(?<=[，、；。])|(?<=[\u4e00-\u9fff])(?=[\u4e00-\u9fff])", text) if w]
-    count = min(size, len(words))
-    if count < 2:
+_WHOLE = r"(?:[1-9]\d{0,2}(?:,\d{3}){1,2}|[1-9]\d{0,8})"
+_PLACES = ("ones", "tens", "hundreds", "thousands", "ten-thousands", "hundred-thousands",
+           "millions", "ten-millions", "hundred-millions")
+
+
+def _digit_value(line, number, digit):
+    digits = number.replace(",", "")
+    if len(digits) < 2 or digits.count(digit) != 1 or digit == "0":
         return
-    join = " " if " " in text else ""
-    parts = [join.join(words[i*len(words)//count:(i+1)*len(words)//count]) for i in range(count)]
-    if len(set(parts)) < 2:
+    power = digits[::-1].index(digit)
+    value = int(digit) * 10**power
+    items = [_item(f"{value:,}", line)]
+    for other in dict.fromkeys([power - 1, power + 1, 0, 1, 2]):
+        if other == power or not 0 <= other < len(digits):
+            continue
+        wrong = int(digit) * 10**other
+        items.append(_item(f"{wrong:,}", line,
+                           f"{wrong:,} would put {digit} in the {_PLACES[other]} place. "
+                           f"Look {'left' if other < power else 'right'} of that column."))
+        if len(items) == 4:
+            break
+    task = _task("value", f"What is the digit {digit} worth in {number}?",
+                 "Start at the ones on the right. Each step left makes the place worth ten times as much.",
+                 f"The {digit} is in the {_PLACES[power]} place. {digit} × {10**power:,} = {value:,}.", items)
+    return dict(task, digits=digits, power=power)
+
+
+def _round_number(line, number, unit):
+    digits = number.replace(",", "")
+    power = len(unit.replace(",", "")) - 1
+    if power >= len(digits):
         return
-    return _task("build", "Can you put this passage back together?",
-                 "Look at the beginning and ending of each piece. What connects them?",
-                 text, [_item(p, (page, text)) for p in parts])
+    step = 10**power
+    lower, remainder = divmod(int(digits), step)
+    if not remainder:
+        return
+    up = remainder * 2 >= step
+    check = digits[-power]
+    result = (lower + int(up)) * step
+    wrong = (lower + int(not up)) * step
+    rule = "5 or more" if up else "less than 5"
+    hint = f"Find the {_PLACES[power]} column. Check the digit one place to its right."
+    why = (f"The {_PLACES[power - 1]} digit is {check}. It is {rule}, "
+           f"so round {'up' if up else 'down'} to {result:,}.")
+    task = _task("round", f"Round {number} to the nearest {unit}.", hint, why,
+                 [_item(f"{result:,}", line), _item(f"{wrong:,}", line,
+                  f"Check the {check} in the {_PLACES[power - 1]} place. Is it at least 5?")])
+    return dict(task, digits=digits, power=power)
+
+
+def _number_exercises(line):
+    text = line[1]
+    match = re.search(rf"\bin ({_WHOLE}),? the digit (\d)\b", text, re.I)
+    if match:
+        yield _digit_value(line, *match.groups())
+    match = re.search(rf"\bvalue of (?:the digit )?(\d) in ({_WHOLE})(?=[?! ]|\.(?!\d)|$)", text, re.I)
+    if match:
+        yield _digit_value(line, match[2], match[1])
+    match = re.search(rf"\b(?:write|express) ({_WHOLE}) in expanded form\b|"
+                      rf"\bexpanded form of ({_WHOLE})(?=[?! ]|\.(?!\d)|$)", text, re.I)
+    if match:
+        yield _place_task(_item(match[1] or match[2], line))
+    match = re.search(rf"\bround ({_WHOLE}) to the nearest (10|100|1,?000|10,?000)[.!?]?$", text, re.I)
+    if match:
+        yield _round_number(line, *match.groups())
+    match = re.search(rf"\b(ascending|descending) order:\s*({_WHOLE}(?:;\s*{_WHOLE}){{2,5}})[.!]?$", text, re.I)
+    if match:
+        values = re.split(r";\s*", match[2])
+        descending = match[1].lower() == "descending"
+        values.sort(key=lambda n: int(n.replace(",", "")), reverse=descending)
+        if len({int(v.replace(",", "")) for v in values}) != len(values):
+            return
+        direction = "largest to smallest" if descending else "smallest to largest"
+        yield _task("order", f"Arrange the numbers from {direction}.",
+                    "Count the digits first. If the lengths match, compare from the left.",
+                    "The first place where two equal-length numbers differ tells you which is greater.",
+                    [_item(v, line) for v in values])
 
 
 def _numerical(lines, topic):
@@ -298,11 +360,12 @@ def _practice(lines, size, index):
         yield _task("evidence", f"Which line is the strongest clue for “{first['text']}”?",
                     "Look for the context of the missing word.", first["quote"],
                     [_item(item["link"], (item["page"], item["quote"])) for item in pairs])
-    for line in lines:
-        task = _tiles(line, size+1)
-        if task:
-            yield task
-            break
+    # Unsegmented scripts may have no safe word boundaries for a gap.
+    # Ask about the next complete event instead of cutting up a sentence.
+    if not pairs and len(lines) >= 3 and all(line.endswith(("。", "！", "？")) for _, line in lines[:3]):
+        yield _task("predict", f"Which sentence comes next in the book? {lines[0][1]}",
+                    "Follow the events from the opening sentence.", lines[0][1] + lines[1][1],
+                    [_item(t, (p, t)) for p, t in lines[1:size+1]])
     if len(lines) >= 2:
         yield _task("order", "Rebuild the order of these lines from the book.",
                     "Open the source clue and look for how the ideas follow each other.",
@@ -319,7 +382,7 @@ def _practice(lines, size, index):
 
 
 def _identity(task):
-    return task["kind"], tuple(i["text"] for i in task["items"])
+    return task["kind"], task.get("digits"), tuple(i["text"] for i in task["items"])
 
 
 def plan_activities(scenes, pages, grade, topic):
@@ -328,23 +391,38 @@ def plan_activities(scenes, pages, grade, topic):
     lookup = {p: key(text) for p, text in pages.items()}
     grade = int(grade or 1)
     size = 3 if grade <= 5 else 4 if grade <= 8 else 5
-    numeric = list(_numerical(excerpts, topic))
+    exercises = [task for line in excerpts for task in _number_exercises(line) if task]
+    for task in _numerical(excerpts, topic):
+        # Prefer an explicit expanded-form exercise to an arbitrary example
+        # on the same page. Keep independent fraction exercises available.
+        if task["kind"] == "place" and any(
+                t["kind"] != "fractions" and t["items"][0]["page"] == task["items"][0]["page"]
+                for t in exercises):
+            continue
+        exercises.append(task)
     used = set()
     formats = set()
     last = None
     for index, scene in enumerate(scenes):
-        scene["activity_version"] = 1
-        model_task = _compile(scene.pop("activity", None), lookup)
-        proposed = model_task
+        scene["activity_version"] = 2
+        draft = scene.pop("activity", None)
+        # An old source-generated choice is not a model proposal on replay.
+        model_task = None if isinstance(draft, dict) and draft.get("origin") == "source" else _compile(draft, lookup)
         pos = index * len(excerpts) // len(scenes)
         window = excerpts[pos:pos+size+2]
         if len(window) < size:
             window = excerpts[-size:]
-        choices = list(_practice(window, size, index))
-        if not proposed and numeric:
-            proposed = numeric.pop(0)
-        if proposed and _identity(proposed) not in used:
-            choices = [proposed]
+        page = scene.get("source_page")
+        local = [t for t in exercises if page is None or t["items"][0]["page"] == page]
+        if model_task and _identity(model_task) not in used:
+            choices = [model_task]
+        elif local:
+            # Keep each exercise on its own page, even when revisiting an
+            # earlier skill with new numbers. Don't manufacture word puzzles
+            # to fill an extra scene once all the exercises have been used.
+            choices = [t for t in local if _identity(t) not in used]
+        else:
+            choices = list(_practice(window, size, index))
         if not choices:
             continue
         chosen = next((t for t in choices if t["kind"] not in formats), None)
@@ -362,10 +440,11 @@ def plan_activities(scenes, pages, grade, topic):
 
 async def upgrade_legacy(db, topic, scenes):
     """Older bundles get the same interactive player without rewriting saved lessons."""
-    if not scenes or all(scene.get("activity_version") == 1 for scene in scenes):
+    if not scenes or all(scene.get("activity_version") == 2 for scene in scenes):
         return
     pages = await get_topic_pages(db, {**dict(topic), "id": topic["topic_id"]})
-    plan_activities(scenes, pages, topic["grade"], topic["name"])
+    if pages:
+        plan_activities(scenes, pages, topic["grade"], topic["name"])
 
 
 def review_tasks(scenes, missed):

@@ -54,6 +54,23 @@
   font: 750 1rem/1.5 var(--font-display);
 }
 .lab-label span { font-size: 1.35rem; }
+.lab-columns { margin: 22px auto; }
+.lab-columns > div { display: flex; gap: clamp(3px, 1vw, 9px); justify-content: center; }
+.lab-columns span {
+  flex: 0 1 62px; min-width: 0; padding: 10px 0; border-radius: 12px;
+  font: 800 clamp(1.2rem, 5vw, 2.1rem)/1.2 var(--font-display);
+  background: white; box-shadow: 0 4px var(--edge);
+}
+.lab-columns [data-active=true] {
+  transform: translateY(-5px); background: #ffe08b; box-shadow: 0 4px #e7ac30; outline: 2px solid #845616;
+}
+.lab-columns strong { display: block; margin-top: 16px; }
+.lesson-lab:is([data-kind=value],[data-kind=round]) .lab-choices {
+  max-width: 550px; grid-template-columns: repeat(2,minmax(0,1fr));
+}
+.lesson-lab:is([data-kind=value],[data-kind=round]) .lab-choices button {
+  justify-content: center; padding-inline: 4px; font-size: clamp(1.05rem, 3vw, 1.3rem);
+}
 .lab-desk h2 { max-width: 700px; margin: 15px auto; font-size: clamp(1.22rem, 3vw, 1.6rem); line-height: 1.25; }
 .lab-choices {
   display: grid;

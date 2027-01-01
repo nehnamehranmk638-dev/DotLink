@@ -3,7 +3,7 @@ import './ActivityBoard.css';
 
 import { labels } from './activities';
 import IdeaShow from './IdeaShow';
-import { FractionDisc, Guide, Sparkles } from './LessonArt';
+import { FractionDisc, Guide, NumberColumns, Sparkles } from './LessonArt';
 
 function mixed(count, avoidOriginal = false) {
   const arr = Array.from({ length: count }, (_, i) => i);
@@ -24,7 +24,8 @@ function Choice({ task, guided, solve, miss }) {
       setWrong([...wrong, idx]);
       miss(task.items[idx].link);
     }}>
-      <b>{wrong.includes(idx) ? '↻' : String.fromCharCode(65 + position)}</b> <span dir="auto">{task.items[idx].text}</span>
+      {!task.digits && <b>{wrong.includes(idx) ? '↻' : String.fromCharCode(65 + position)}</b>}
+      <span dir="auto">{task.items[idx].text}</span>
     </button>
   ))}</div>;
 }
@@ -157,6 +158,7 @@ function BookClue({ task }) {
 }
 
 const activities = {
+  value: Choice, round: Choice,
   predict: Choice, evidence: Choice, match: Connect, sort: Connect, order: Arrange,
   place: Arrange, build: Arrange, fractions: FractionLab,
 };
@@ -242,6 +244,8 @@ export default function ActivityBoard({ task, mode, result, onComplete, onHelp, 
     <div className="lab-desk">
       <div className="lab-label"><span aria-hidden="true">{emoji}</span>{label}</div>
       <h2 dir="auto">{task.prompt}</h2>
+      {(task.kind === 'value' || task.kind === 'round') &&
+        <NumberColumns task={task} showUnit={guided || hint || done || misses > 0}/>}
       {done ? <div className="lab-success" role="status">
         {result !== 'shown' && <Sparkles/>}
         <strong>{result === 'shown' ? 'Worked example' : '✓ You got it!'}</strong>
